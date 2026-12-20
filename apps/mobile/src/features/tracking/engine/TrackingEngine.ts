@@ -133,16 +133,6 @@ export class TrackingEngine {
       };
     }
 
-    if (!isMoving) {
-      return {
-        sample: null,
-        availabilityStatus,
-        environment: env,
-        diagnostics: this.getDiagnostics(),
-        reducedQualityNotice: policy.reducedQualityNotice,
-      };
-    }
-
     this.diagnostics.locationRequestsPerHour += 1;
     const reading = await this.acquireLocation(policy.desiredAccuracy);
     if (!reading) {

@@ -77,6 +77,7 @@ import {
   apiListMessages,
   apiListSleep,
   apiRefreshToken,
+  apiSyncLocations,
   apiPostMessage,
   apiUnpair,
   apiUpdateProfile,
@@ -454,7 +455,7 @@ export const useAppStore = create<AppState>((set, get) => ({
   placeSuggestions: [],
   timelineEntries: [],
   alerts: [],
-  offlinePackages: MOCK_OFFLINE_PACKAGES,
+  offlinePackages: [],
   diagnostics: MOCK_DIAGNOSTICS,
   partnerMessages: [],
   sleepReport: MOCK_SLEEP_REPORT,
@@ -462,8 +463,8 @@ export const useAppStore = create<AppState>((set, get) => ({
   trackingEnv: null,
   serverBaseUrl: DEFAULT_SERVER_URL,
   updateInfo: {
-    currentVersion: '1.0.0',
-    latestVersion: '1.0.0',
+    currentVersion: '1.0.1',
+    latestVersion: '1.0.1',
     isForced: false,
     updateAvailable: false,
     releaseNotes: 'You are on the latest Beside release.',
@@ -1080,9 +1081,9 @@ export const useAppStore = create<AppState>((set, get) => ({
       const partnerLoc = partnerLocs[0];
       if (partnerLoc) {
         updatePartnerPresence(partnerLoc);
-        const prevUpdated = Date.parse(get().partner.lastUpdatedAt || '') || 0;
+        const prevLocTs = Date.parse(get().partner.location.timestamp || '') || 0;
         const nextUpdated = Date.parse(partnerLoc.recordedAt) || 0;
-        if (nextUpdated > prevUpdated || get().partner.location.confidence === 'unavailable') {
+        if (nextUpdated > prevLocTs || get().partner.location.confidence === 'unavailable') {
           const prevPlace = get().partner.currentPlaceName;
           const coords = {
             latitude: partnerLoc.latitude,
@@ -1127,7 +1128,13 @@ export const useAppStore = create<AppState>((set, get) => ({
                 accuracyMeters: partnerLoc.accuracyMeters,
                 speedMps: partnerLoc.speedMps,
                 timestamp: partnerLoc.recordedAt,
-                presentationState: 'fresh',
+                presentationState: !s.partner.isOnline
+                  ? 'cached'
+                  : locAgeMs < 180_000
+                    ? 'fresh'
+                    : locAgeMs < 900_000
+                      ? 'last_known'
+                      : 'stale',
                 confidence:
                   partnerLoc.confidence === 'high' ||
                   partnerLoc.confidence === 'medium' ||
@@ -1203,15 +1210,48 @@ export const useAppStore = create<AppState>((set, get) => ({
   },
 
   sampleNativeLocation: async () => {
-    // The Android service owns motion detection and location uploads.
-    if (isNativeTrackingAvailable()) return;
-    const profile = get().trackingProfile;
-    const outcome = await trackingEngine.sampleOnce(profile, (get().selfLocation.speedMps ?? 0) > 0.6, false);
+    const state = get();
+    const profile = state.trackingProfile;
+    const outcome = await trackingEngine.sampleOnce(
+      profile,
+      (state.selfLocation.speedMps ?? 0) > 0.6,
+      false,
+    );
     set((s) => ({
       selfLocation: outcome.sample ?? s.selfLocation,
       selfTrackingStatus: outcome.availabilityStatus,
       diagnostics: outcome.diagnostics,
     }));
+    if (outcome.sample && state.isAuthenticated && state.authAccessToken && state.isPaired) {
+      const env = outcome.environment;
+      const spd = outcome.sample.speedMps ?? 0;
+      const movementStatus =
+        spd > 4.5 ? 'driving' : spd > 2.4 ? 'running' : spd > 0.6 ? 'walking' : 'stationary';
+      apiSyncLocations(state.serverBaseUrl, state.authAccessToken, {
+        batteryPercent: env.batteryPercent,
+        isCharging: env.isCharging,
+        networkType: env.networkType,
+        carrierName: env.carrierName,
+        wifiSsid: env.wifiSsid,
+        signalStrengthLevel: env.signalStrengthLevel,
+        movementStatus,
+        isPhoneActive: env.isPhoneActive,
+        lastPhoneActivityAt: env.lastPhoneActivityAt,
+        isLikelySleeping: env.isLikelySleeping,
+        sleepStartedAt: env.sleepStartedAt,
+        samples: [
+          {
+            id: outcome.sample.id,
+            latitude: outcome.sample.coordinates.latitude,
+            longitude: outcome.sample.coordinates.longitude,
+            accuracyMeters: outcome.sample.accuracyMeters,
+            speedMps: spd,
+            confidence: outcome.sample.confidence,
+            recordedAt: outcome.sample.timestamp,
+          },
+        ],
+      }).catch(() => {});
+    }
   },
 
   toggleForegroundTracking: async () => {

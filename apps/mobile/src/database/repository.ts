@@ -78,14 +78,9 @@ export async function seedInitialDataIfEmpty(db: SqliteExecutor): Promise<void> 
     "DELETE FROM place_visits WHERE id IN ('tl-1', 'tl-2', 'tl-3', 'tl-4');",
   );
 
-  const existingPackages = await db.getFirstAsync<{ cnt: number }>(
-    'SELECT COUNT(*) as cnt FROM map_packages;',
+  await db.runAsync(
+    "DELETE FROM map_packages WHERE id IN ('pkg-home', 'pkg-corridor', 'pkg-uni', 'pkg-tehran-city');",
   );
-  if ((existingPackages?.cnt ?? 0) === 0) {
-    for (const pkg of MOCK_OFFLINE_PACKAGES) {
-      await upsertMapPackage(db, pkg);
-    }
-  }
 
   const existingPrefs = await db.getFirstAsync<{ cnt: number }>(
     'SELECT COUNT(*) as cnt FROM history_preferences;',

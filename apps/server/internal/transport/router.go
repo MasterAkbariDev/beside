@@ -677,8 +677,14 @@ func (s *Server) handleGetHistory(w http.ResponseWriter, r *http.Request, uid st
 		return
 	}
 	rows, err := s.DB.Query(
-		`SELECT id, user_id, latitude, longitude, accuracy_meters, speed_mps, confidence, recorded_at FROM locations WHERE pair_id = ? ORDER BY recorded_at DESC LIMIT 500`,
-		pairID,
+		`SELECT id, user_id, latitude, longitude, accuracy_meters, speed_mps, confidence, recorded_at FROM (
+			SELECT id, user_id, latitude, longitude, accuracy_meters, speed_mps, confidence, recorded_at
+			FROM locations WHERE pair_id = ? AND user_id = ? ORDER BY recorded_at DESC LIMIT 250
+			UNION ALL
+			SELECT id, user_id, latitude, longitude, accuracy_meters, speed_mps, confidence, recorded_at
+			FROM locations WHERE pair_id = ? AND user_id != ? ORDER BY recorded_at DESC LIMIT 250
+		) ORDER BY recorded_at DESC`,
+		pairID, uid, pairID, uid,
 	)
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "query failed"})

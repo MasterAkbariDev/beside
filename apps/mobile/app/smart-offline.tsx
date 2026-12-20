@@ -41,7 +41,7 @@ export default function SmartOfflineScreen() {
             Smart Offline Coverage
           </Text>
           <Text style={[styles.subtitle, { color: theme.colors.secondaryText }]}>
-            Whole cities (Tehran) & corridor regions
+            Downloaded offline map regions
           </Text>
         </View>
       </View>
@@ -61,14 +61,24 @@ export default function SmartOfflineScreen() {
                 {summary.totalDownloadedMb} MB stored offline
               </Text>
               <Text style={{ color: theme.colors.secondaryText, fontSize: 12 }}>
-                {summary.downloadedCount} downloaded • {summary.suggestedCount}{' '}
-                available ({summary.totalSuggestedMb} MB)
+                {summary.downloadedCount} downloaded region{summary.downloadedCount === 1 ? '' : 's'}
               </Text>
             </View>
           </View>
         </SurfaceCard>
 
-        {offlinePackages.map((pkg) => {
+        {offlinePackages.length === 0 ? (
+          <SurfaceCard>
+            <Text style={[styles.pkgName, { color: theme.colors.primaryText, marginBottom: 4 }]}>
+              No offline regions downloaded
+            </Text>
+            <Text style={[styles.pkgSub, { color: theme.colors.secondaryText, marginBottom: 0 }]}>
+              Map tiles cache automatically as you browse. Any offline packs you download will appear here.
+            </Text>
+          </SurfaceCard>
+        ) : null}
+
+        {offlinePackages.filter((pkg) => pkg.status !== 'suggested').map((pkg) => {
           const isDownloaded = pkg.status === 'downloaded';
           const isDownloading = pkg.status === 'downloading';
           return (

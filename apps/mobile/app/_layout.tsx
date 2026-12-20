@@ -47,6 +47,7 @@ function RootNavigator() {
   const trackingEnv = useAppStore((s) => s.trackingEnv);
   const serverBaseUrl = useAppStore((s) => s.serverBaseUrl);
   const authAccessToken = useAppStore((s) => s.authAccessToken);
+  const sampleNativeLocation = useAppStore((s) => s.sampleNativeLocation);
   const syncCloudOnce = useAppStore((s) => s.syncCloudOnce);
   const handleSseEvent = useAppStore((s) => s.handleSseEvent);
   const updateInfo = useAppStore((s) => s.updateInfo);
@@ -140,10 +141,14 @@ function RootNavigator() {
       xhr.send();
     };
     connectSse();
-    if (AppState.currentState === 'active') syncCloudOnce().catch(() => {});
+    if (AppState.currentState === 'active') {
+      sampleNativeLocation().catch(() => {});
+      syncCloudOnce().catch(() => {});
+    }
     const appSub = AppState.addEventListener('change', (next) => {
       if (next === 'active') {
         connectSse();
+        sampleNativeLocation().catch(() => {});
         syncCloudOnce().catch(() => {});
       } else {
         if (reconnect) clearTimeout(reconnect);
@@ -152,21 +157,26 @@ function RootNavigator() {
         if (stream) { stream.onloadend = null; stream.abort(); }
       }
     });
+    const locTimer = setInterval(() => {
+      if (AppState.currentState === 'active') sampleNativeLocation().catch(() => {});
+    }, 30000);
     const syncTimer = setInterval(() => {
       if (AppState.currentState === 'active') syncCloudOnce().catch(() => {});
-    }, 120000);
+    }, 30000);
 
     return () => {
       closed = true;
       appSub.remove();
       if (reconnect) clearTimeout(reconnect);
       xhr?.abort();
+      clearInterval(locTimer);
       clearInterval(syncTimer);
     };
   }, [
     isAuthenticated,
     authAccessToken,
     serverBaseUrl,
+    sampleNativeLocation,
     syncCloudOnce,
     handleSseEvent,
   ]);

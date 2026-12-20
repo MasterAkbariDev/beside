@@ -33,8 +33,11 @@ function applyRealtimeTracking(tracking, service) {
       activityReporter.start()
       motionExecutor.scheduleWithFixedDelay({
         try {
-          if (!motionMonitor.isMoving() || !BesideBackgroundPrefs.isTrackingEnabled(applicationContext)) return@scheduleWithFixedDelay
+          if (!BesideBackgroundPrefs.isTrackingEnabled(applicationContext)) return@scheduleWithFixedDelay
           val now = SystemClock.elapsedRealtime()
+          val moving = motionMonitor.isMoving()
+          val needsInitialOrHeartbeat = lastUploadedFixMs == 0L || (now - lastLocationAttemptMs >= 600_000L)
+          if (!moving && !needsInitialOrHeartbeat) return@scheduleWithFixedDelay
           val battery = BesideBackgroundPrefs.readBatteryStatus(applicationContext)
           val profile = getSharedPreferences("beside_tracking_profile", Context.MODE_PRIVATE).getString("profile", "balanced")
           val baseInterval = if (profile == "battery_saver") 15_000L else 8_000L
@@ -43,12 +46,13 @@ function applyRealtimeTracking(tracking, service) {
             battery.first <= 20 -> 15_000L
             else -> baseInterval
           }
-          if (now - lastLocationAttemptMs < interval) return@scheduleWithFixedDelay
+          if (moving && now - lastLocationAttemptMs < interval) return@scheduleWithFixedDelay
           lastLocationAttemptMs = now
           val fix = getBestLastKnownLocation(applicationContext) ?: return@scheduleWithFixedDelay
+          if (fix.time > lastUploadedFixMs || lastUploadedFixMs == 0L) {
+            if (sendMovingLocation(applicationContext, fix)) lastUploadedFixMs = fix.time
+          }
           if (fix.hasSpeed()) motionMonitor.observeSpeed(fix.speed.toDouble())
-          if (!motionMonitor.isMoving() || fix.time <= lastUploadedFixMs) return@scheduleWithFixedDelay
-          if (sendMovingLocation(applicationContext, fix)) lastUploadedFixMs = fix.time
         } catch (_: Exception) {}
       }, 0, 8, TimeUnit.SECONDS)
     }

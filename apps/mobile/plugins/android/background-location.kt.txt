@@ -1,25 +1,31 @@
     @SuppressLint("MissingPermission")
     private fun getBestLastKnownLocation(context: Context): Location? {
       val fine = ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
-      if (!fine) return null
+      val coarse = ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED
+      if (!fine && !coarse) return null
       val cancellation = com.google.android.gms.tasks.CancellationTokenSource()
       val fresh = try {
         val request = com.google.android.gms.location.CurrentLocationRequest.Builder()
-          .setPriority(com.google.android.gms.location.Priority.PRIORITY_HIGH_ACCURACY)
-          .setMaxUpdateAgeMillis(3_000L)
+          .setPriority(com.google.android.gms.location.Priority.PRIORITY_BALANCED_POWER_ACCURACY)
+          .setMaxUpdateAgeMillis(30_000L)
           .setDurationMillis(10_000L)
           .build()
         val task = com.google.android.gms.location.LocationServices.getFusedLocationProviderClient(context)
           .getCurrentLocation(request, cancellation.token)
         com.google.android.gms.tasks.Tasks.await(task, 12, TimeUnit.SECONDS)
       } catch (_: Exception) { null } finally { cancellation.cancel() }
-      fun isRecent(location: Location?) = location != null && location.hasAccuracy() && location.accuracy <= 50f &&
-        location.time > 0L && System.currentTimeMillis() - location.time in -3_000L..15_000L
-      if (isRecent(fresh)) return fresh
+      fun isUsable(location: Location?, maxAccuracy: Float, maxAgeMs: Long) =
+        location != null &&
+        location.hasAccuracy() &&
+        location.accuracy <= maxAccuracy &&
+        location.time > 0L &&
+        System.currentTimeMillis() - location.time in -5_000L..maxAgeMs
+      if (isUsable(fresh, 150f, 60_000L)) return fresh
       return try {
         val manager = context.getSystemService(Context.LOCATION_SERVICE) as LocationManager
-        listOf(LocationManager.GPS_PROVIDER, LocationManager.NETWORK_PROVIDER, LocationManager.PASSIVE_PROVIDER)
+        val candidates = listOf(LocationManager.GPS_PROVIDER, LocationManager.NETWORK_PROVIDER, LocationManager.PASSIVE_PROVIDER)
           .mapNotNull { provider -> try { manager.getLastKnownLocation(provider) } catch (_: Exception) { null } }
-          .filter { isRecent(it) }.maxByOrNull { it.time }
+        candidates.filter { isUsable(it, 75f, 60_000L) }.maxByOrNull { it.time }
+          ?: candidates.filter { isUsable(it, 200f, 300_000L) }.maxByOrNull { it.time }
       } catch (_: Exception) { null }
     }

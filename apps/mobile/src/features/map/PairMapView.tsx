@@ -33,7 +33,6 @@ import {
   Compass,
   Footprints,
   Heart,
-  Layers,
   Minus,
   Plus,
   RefreshCw,
@@ -54,7 +53,6 @@ import {
   formatPresentationLabel,
   haversineDistanceMeters,
 } from '../location-intelligence/quality';
-import { buildOfflineCoverageGeoJson } from './mapStyles';
 import { useThemedMapStyle } from './themedMapStyle';
 import { openInAppStreetView } from '../tracking/providers/nativeBridge';
 import { StatusPill } from '../../components/StatusPill';
@@ -110,9 +108,6 @@ export function PairMapView() {
   const placeSuggestions = useAppStore((s) => s.placeSuggestions);
   const acceptPlaceSuggestion = useAppStore((s) => s.acceptPlaceSuggestion);
   const dismissPlaceSuggestion = useAppStore((s) => s.dismissPlaceSuggestion);
-  const offlinePackages = useAppStore((s) => s.offlinePackages);
-  const showOfflineOverlay = useAppStore((s) => s.showOfflineOverlay);
-  const toggleOfflineOverlay = useAppStore((s) => s.toggleOfflineOverlay);
   const trackingEnv = useAppStore((s) => s.trackingEnv);
   const alerts = useAppStore((s) => s.alerts);
   const unreadAlertsCount = alerts.filter((a) => !a.isRead).length;
@@ -157,6 +152,33 @@ export function PairMapView() {
     setIsDefaultOverview(true);
   }, [selfLocation.coordinates, partner.location.coordinates]);
 
+  const didAutoFitRealFix = useRef(false);
+  useEffect(() => {
+    const hasSelf = selfLocation.confidence !== 'unavailable';
+    const hasPartner = isPaired && partner.location.confidence !== 'unavailable';
+    if (!didAutoFitRealFix.current && !mapLoading && (hasSelf || hasPartner)) {
+      didAutoFitRealFix.current = true;
+      if (hasSelf && hasPartner) {
+        fitBothUsers();
+      } else {
+        const coords = hasPartner ? partner.location.coordinates : selfLocation.coordinates;
+        cameraRef.current?.easeTo({
+          center: [coords.longitude, coords.latitude],
+          zoom: 14.5,
+          duration: 380,
+        });
+      }
+    }
+  }, [
+    mapLoading,
+    isPaired,
+    selfLocation.confidence,
+    selfLocation.coordinates,
+    partner.location.confidence,
+    partner.location.coordinates,
+    fitBothUsers,
+  ]);
+
   // Android Hardware Back Button: zoom out to default overview first, then allow exit
   useFocusEffect(
     useCallback(() => {
@@ -197,11 +219,6 @@ export function PairMapView() {
       ),
     }),
     [savedPlaces],
-  );
-
-  const offlineCollection = useMemo(
-    () => buildOfflineCoverageGeoJson(offlinePackages),
-    [offlinePackages],
   );
 
   const distanceLabel = useMemo(() => {
@@ -341,29 +358,6 @@ export function PairMapView() {
             zoom: 12.6,
           }}
         />
-
-        {showOfflineOverlay && offlineCollection.features.length > 0 ? (
-          <GeoJSONSource id="offline-coverage" data={offlineCollection}>
-            <Layer
-              id="offline-coverage-fill"
-              type="fill"
-              paint={{
-                'fill-color': theme.colors.secondaryAccent,
-                'fill-opacity': 0.08,
-              }}
-            />
-            <Layer
-              id="offline-coverage-line"
-              type="line"
-              paint={{
-                'line-color': theme.colors.secondaryAccent,
-                'line-width': 1.5,
-                'line-dasharray': [4, 3],
-                'line-opacity': 0.65,
-              }}
-            />
-          </GeoJSONSource>
-        ) : null}
 
         <GeoJSONSource id="saved-geofences" data={geofenceCollection}>
           <Layer
@@ -973,23 +967,6 @@ export function PairMapView() {
             accessibilityLabel="Fit both users"
           >
             <Users size={18} color={theme.colors.primaryText} />
-          </SnappyPressable>
-          <View
-            style={[styles.divider, { backgroundColor: theme.colors.border }]}
-          />
-          <SnappyPressable
-            style={styles.controlBtn}
-            onPress={toggleOfflineOverlay}
-            accessibilityLabel="Toggle offline coverage overlay"
-          >
-            <Layers
-              size={18}
-              color={
-                showOfflineOverlay
-                  ? theme.colors.primaryAccent
-                  : theme.colors.secondaryText
-              }
-            />
           </SnappyPressable>
           {/* 3D Buildings & Pitch Toggle (works both online & offline) */}
           <View
