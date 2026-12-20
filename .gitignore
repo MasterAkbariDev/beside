@@ -1,0 +1,37 @@
+# Dependencies and generated output
+**/node_modules/
+**/.expo/
+**/.ota-dist/
+**/build/
+**/.gradle/
+**/.kotlin/
+**/.cxx/
+**/local.properties
+**/dist/
+**/web-build/
+**/*.tsbuildinfo
+**/expo-env.d.ts
+
+# Local configuration and signing files
+**/.env
+**/.env.*
+!**/.env.example
+**/*.keystore
+**/*.jks
+**/*.pem
+**/*.key
+
+# Runtime data and release artifacts
+/releases/
+/apps/server/beside-server*
+/apps/server/ota/
+/apps/server/downloads/
+**/*.db
+**/*.db-*
+**/*.apk
+**/*.zip
+
+# Local tooling
+**/.DS_Store
+**/npm-debug.log*
+/apps/mobile/AGENTS.md

@@ -1,0 +1,738 @@
+package com.beside.app.tracking
+
+import android.Manifest
+import android.annotation.SuppressLint
+import android.app.AlarmManager
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.app.Service
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import android.content.pm.PackageManager
+import android.content.pm.ServiceInfo
+import android.location.Location
+import android.location.LocationManager
+import android.os.Build
+import android.os.IBinder
+import android.os.SystemClock
+import androidx.core.app.NotificationCompat
+import androidx.core.content.ContextCompat
+import androidx.work.OneTimeWorkRequestBuilder
+import androidx.work.WorkManager
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.BufferedReader
+import java.io.InputStreamReader
+import java.io.OutputStreamWriter
+import java.net.HttpURLConnection
+import java.net.URL
+import java.util.concurrent.Executors
+import java.util.concurrent.ScheduledFuture
+import java.util.concurrent.TimeUnit
+import kotlin.math.atan2
+import kotlin.math.cos
+import kotlin.math.pow
+import kotlin.math.sin
+import kotlin.math.sqrt
+
+/**
+ * Persistent foreground service that keeps Beside's location sharing, phone-activity/sleep
+ * detection, partner status notification, and local alerts running even when the app UI is closed
+ * and without requiring Google/FCM push services.
+ */
+class BesideLocationService : Service() {
+
+  private val executor = Executors.newSingleThreadScheduledExecutor()
+  private var syncTask: ScheduledFuture<*>? = null
+  // Beside realtime tracking
+  private val motionExecutor = Executors.newSingleThreadScheduledExecutor()
+  private lateinit var motionMonitor: BesideMotionMonitor
+  private lateinit var activityReporter: BesideActivityReporter
+  private var lastUploadedFixMs = 0L
+  private var lastLocationAttemptMs = 0L
+  private var screenReceiverRegistered = false
+
+  private val screenReceiver = object : BroadcastReceiver() {
+    override fun onReceive(context: Context, intent: Intent) {
+      when (intent.action) {
+        Intent.ACTION_USER_PRESENT, Intent.ACTION_SCREEN_ON -> {
+          val wasSleeping = BesideBackgroundPrefs.isLikelySleeping(context)
+          val sleepStartIso = BesideBackgroundPrefs.getSleepStartedAt(context)
+          val offSinceMs = BesideBackgroundPrefs.getScreenOffSinceMs(context)
+          BesideBackgroundPrefs.recordPhoneActiveNow(context)
+          if (wasSleeping && offSinceMs > 0L) {
+            val wakeMs = System.currentTimeMillis()
+            val durationMin = ((wakeMs - offSinceMs) / 60_000L).toInt()
+            if (durationMin >= 45) {
+              executor.execute {
+                uploadSleepSession(
+                  context = applicationContext,
+                  sleepStartMs = offSinceMs,
+                  wakeMs = wakeMs,
+                  durationMin = durationMin,
+                  isOngoing = false,
+                  sleepStartIsoOverride = sleepStartIso
+                )
+              }
+            }
+          }
+          executor.execute { runSingleSyncCycle(applicationContext, ::motionMonitor.isInitialized && motionMonitor.isMoving()) }
+        }
+        Intent.ACTION_SCREEN_OFF -> {
+          BesideBackgroundPrefs.recordScreenOffNow(context)
+        }
+      }
+    }
+  }
+
+  override fun onCreate() {
+    super.onCreate()
+    isRunning = true
+    ensureNotificationChannel()
+    registerScreenReceiver()
+    motionMonitor = BesideMotionMonitor(applicationContext)
+    activityReporter = BesideActivityReporter(applicationContext)
+    if (BesideBackgroundPrefs.isTrackingEnabled(applicationContext)) {
+      motionMonitor.start()
+      activityReporter.start()
+      motionExecutor.scheduleWithFixedDelay({
+        try {
+          if (!motionMonitor.isMoving() || !BesideBackgroundPrefs.isTrackingEnabled(applicationContext)) return@scheduleWithFixedDelay
+          val now = SystemClock.elapsedRealtime()
+          val battery = BesideBackgroundPrefs.readBatteryStatus(applicationContext)
+          val profile = getSharedPreferences("beside_tracking_profile", Context.MODE_PRIVATE).getString("profile", "balanced")
+          val baseInterval = if (profile == "battery_saver") 15_000L else 8_000L
+          val interval = if (battery.second) baseInterval else when {
+            battery.first <= 10 -> 30_000L
+            battery.first <= 20 -> 15_000L
+            else -> baseInterval
+          }
+          if (now - lastLocationAttemptMs < interval) return@scheduleWithFixedDelay
+          lastLocationAttemptMs = now
+          val fix = getBestLastKnownLocation(applicationContext) ?: return@scheduleWithFixedDelay
+          if (fix.hasSpeed()) motionMonitor.observeSpeed(fix.speed.toDouble())
+          if (!motionMonitor.isMoving() || fix.time <= lastUploadedFixMs) return@scheduleWithFixedDelay
+          if (sendMovingLocation(applicationContext, fix)) lastUploadedFixMs = fix.time
+        } catch (_: Exception) {}
+      }, 0, 8, TimeUnit.SECONDS)
+    }
+  }
+
+  override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+    if (intent?.action == ACTION_STOP) {
+      isRunning = false
+      syncTask?.cancel(false)
+      stopForeground(STOP_FOREGROUND_REMOVE)
+      stopSelf()
+      return START_NOT_STICKY
+    }
+
+    val statIcon = resources.getIdentifier("ic_stat_beside", "drawable", packageName)
+    val iconRes = if (statIcon != 0) statIcon else android.R.drawable.ic_dialog_map
+    val launchIntent = packageManager.getLaunchIntentForPackage(packageName)
+    val pendingLaunch = if (launchIntent != null) {
+      PendingIntent.getActivity(
+        this,
+        105,
+        launchIntent,
+        PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+      )
+    } else null
+
+    val notification = NotificationCompat.Builder(this, CHANNEL_ID)
+      .setContentTitle("Beside Live Sharing Active")
+      .setContentText("Background location, sleep & partner alerts are active.")
+      .setSmallIcon(iconRes)
+      .setColor(0xFFF08A9D.toInt())
+      .setOngoing(true)
+      .setPriority(NotificationCompat.PRIORITY_LOW)
+      .apply {
+        if (pendingLaunch != null) setContentIntent(pendingLaunch)
+      }
+      .build()
+
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+      startForeground(
+        NOTIFICATION_ID,
+        notification,
+        ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION
+      )
+    } else {
+      startForeground(NOTIFICATION_ID, notification)
+    }
+
+    if (intent?.action == ACTION_SYNC_NOW) {
+      executor.execute { runSingleSyncCycle(applicationContext, ::motionMonitor.isInitialized && motionMonitor.isMoving()) }
+    } else {
+      startPeriodicLoop()
+    }
+
+    return START_STICKY
+  }
+
+  override fun onTaskRemoved(rootIntent: Intent?) {
+    super.onTaskRemoved(rootIntent)
+    if (!BesideBackgroundPrefs.isTrackingEnabled(applicationContext)) return
+    // Automatically schedule restart when user swipes the app away from Recents
+    try {
+      val restartIntent = Intent(applicationContext, BesideLocationService::class.java)
+      val pi = PendingIntent.getService(
+        applicationContext,
+        901,
+        restartIntent,
+        PendingIntent.FLAG_ONE_SHOT or PendingIntent.FLAG_IMMUTABLE
+      )
+      val am = getSystemService(Context.ALARM_SERVICE) as AlarmManager
+      am.set(AlarmManager.ELAPSED_REALTIME_WAKEUP, SystemClock.elapsedRealtime() + 4_000L, pi)
+    } catch (_: Exception) {
+      // Fallback to WorkManager
+    }
+    try {
+      val work = OneTimeWorkRequestBuilder<BesideTrackingWorker>().build()
+      WorkManager.getInstance(applicationContext).enqueue(work)
+    } catch (_: Exception) {
+      // Ignore
+    }
+  }
+
+  override fun onDestroy() {
+    isRunning = false
+    syncTask?.cancel(true)
+    if (screenReceiverRegistered) {
+      try {
+        unregisterReceiver(screenReceiver)
+      } catch (_: Exception) {
+        // Ignore
+      }
+      screenReceiverRegistered = false
+    }
+    if (::motionMonitor.isInitialized) motionMonitor.stop()
+    if (::activityReporter.isInitialized) activityReporter.stop()
+    motionExecutor.shutdownNow()
+    executor.shutdownNow()
+    super.onDestroy()
+  }
+
+  override fun onBind(intent: Intent?): IBinder? = null
+
+  private fun registerScreenReceiver() {
+    if (screenReceiverRegistered) return
+    try {
+      val filter = IntentFilter().apply {
+        addAction(Intent.ACTION_SCREEN_ON)
+        addAction(Intent.ACTION_SCREEN_OFF)
+        addAction(Intent.ACTION_USER_PRESENT)
+      }
+      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+        registerReceiver(screenReceiver, filter, Context.RECEIVER_NOT_EXPORTED)
+      } else {
+        registerReceiver(screenReceiver, filter)
+      }
+      screenReceiverRegistered = true
+      if (BesideBackgroundPrefs.isPhoneInteractive(applicationContext)) {
+        BesideBackgroundPrefs.recordPhoneActiveNow(applicationContext)
+      }
+    } catch (_: Exception) {
+      // Ignore
+    }
+  }
+
+  private fun startPeriodicLoop() {
+    if (syncTask != null && !syncTask!!.isCancelled) return
+    var idleTick = 0
+    syncTask = executor.scheduleWithFixedDelay(
+      {
+        val screenOn = BesideBackgroundPrefs.isPhoneInteractive(applicationContext)
+        if (!screenOn) {
+          idleTick++
+          // Back off to ~2 min cadence while screen is OFF to cut overnight battery & radio use in half
+          if (idleTick % 2 == 1) return@scheduleWithFixedDelay
+        } else {
+          idleTick = 0
+        }
+        runSingleSyncCycle(applicationContext, ::motionMonitor.isInitialized && motionMonitor.isMoving())
+      },
+      2L,
+      180L,
+      TimeUnit.SECONDS
+    )
+  }
+
+  private fun ensureNotificationChannel() {
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+      val manager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+      if (manager.getNotificationChannel(CHANNEL_ID) == null) {
+        val channel = NotificationChannel(
+          CHANNEL_ID,
+          "Beside Location Sharing",
+          NotificationManager.IMPORTANCE_LOW
+        ).apply {
+          description = "Required system notification while live location sharing is active."
+          setShowBadge(false)
+        }
+        manager.createNotificationChannel(channel)
+      }
+    }
+  }
+
+  companion object {
+    const val CHANNEL_ID = "beside_tracking"
+    const val NOTIFICATION_ID = 4041
+    const val ACTION_STOP = "com.beside.app.tracking.STOP"
+    const val ACTION_SYNC_NOW = "com.beside.app.tracking.SYNC_NOW"
+
+    @Volatile
+    var isRunning: Boolean = false
+
+    private fun sendMovingLocation(context: Context, loc: Location): Boolean {
+      val baseUrl = BesideBackgroundPrefs.getServerBaseUrl(context)
+      var token = BesideBackgroundPrefs.getAccessToken(context)
+      val userId = BesideBackgroundPrefs.getUserId(context)
+      if (baseUrl.isBlank() || token.isBlank() || userId.isBlank()) return false
+      val speed = if (loc.hasSpeed()) loc.speed.toDouble().coerceAtLeast(0.0) else 0.0
+      val movement = when {
+        speed > 4.5 -> "driving"
+        speed > 2.4 -> "running"
+        else -> "walking"
+      }
+      val sample = JSONObject().apply {
+        put("id", "bg-$userId-${loc.time}")
+        put("latitude", loc.latitude)
+        put("longitude", loc.longitude)
+        put("accuracyMeters", loc.accuracy.toDouble())
+        put("speedMps", speed)
+        put("confidence", if (loc.accuracy <= 35f) "high" else "medium")
+        put("recordedAt", BesideBackgroundPrefs.formatIsoUtc(loc.time))
+      }
+      val body = JSONObject().put("movementStatus", movement).put("samples", JSONArray().put(sample)).toString()
+      var code = httpPostJson(context, "$baseUrl/v1/sync/locations", token, body)
+      if (code == 401) {
+        token = refreshAccessToken(context, baseUrl) ?: return false
+        code = httpPostJson(context, "$baseUrl/v1/sync/locations", token, body)
+      }
+      return code in 200..299
+    }
+
+    @Synchronized
+    private fun evaluatePartnerBattery(context: Context, id: String, name: String, battery: Int, charging: Boolean, lastSeen: String, isFa: Boolean) {
+      if (id.isBlank() || battery !in 0..100 || lastSeen.isBlank()) return
+      val seen = try {
+        val format = java.text.SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss'Z'", java.util.Locale.US)
+        format.timeZone = java.util.TimeZone.getTimeZone("UTC")
+        format.parse(lastSeen)?.time ?: return
+      } catch (_: Exception) { return }
+      if (System.currentTimeMillis() - seen !in -30_000L..900_000L) return
+      val prefs = context.getSharedPreferences("beside_partner_battery", Context.MODE_PRIVATE)
+      val previous = prefs.getInt(id, 0)
+      val band = when {
+        charging || battery > 25 -> 0
+        battery <= 10 -> 2
+        battery <= 20 -> maxOf(previous, 1)
+        else -> previous
+      }
+      if (band != previous) prefs.edit().putInt(id, band).apply()
+      if (!charging && band > previous) {
+        val title = if (isFa) "باتری $name کم است" else "$name's battery is low"
+        val body = if (isFa) "باتری همسفر $battery٪ است." else "Your partner's battery is at $battery%."
+        BesideBackgroundPrefs.showPartnerEventNotification(context, title, body)
+      }
+    }
+
+    fun runSingleSyncCycle(context: Context, moving: Boolean = false) {
+      BesideBackgroundPrefs.setServiceHeartbeatNow(context)
+      val baseUrl = BesideBackgroundPrefs.getServerBaseUrl(context)
+      var token = BesideBackgroundPrefs.getAccessToken(context)
+      val userId = BesideBackgroundPrefs.getUserId(context)
+      if (baseUrl.isBlank() || token.isBlank() || userId.isBlank()) return
+
+      try {
+        // 1. Read self telemetry & location
+        val battery = BesideBackgroundPrefs.readBatteryStatus(context)
+        val netType = BesideBackgroundPrefs.readNetworkType(context)
+        val carrier = BesideBackgroundPrefs.readCarrierName(context)
+        val wifiSsid = if (netType == "wifi") BesideBackgroundPrefs.readWifiSsid(context) else ""
+        val signalLevel = BesideBackgroundPrefs.readSignalStrengthLevel(context, netType)
+        val speedMps = if (moving) 1.0 else 0.0
+
+        val isPhoneActive = BesideBackgroundPrefs.isPhoneInteractive(context)
+        if (isPhoneActive) {
+          BesideBackgroundPrefs.recordPhoneActiveNow(context)
+        }
+        val lastPhoneActivityIso = BesideBackgroundPrefs.formatIsoUtc(
+          BesideBackgroundPrefs.getLastPhoneActivityMs(context)
+        )
+        val (isSleeping, sleepStartedIso) = BesideBackgroundPrefs.evaluateSelfSleepState(context, speedMps)
+
+        // Send occasional device status independently of location.
+        val statusBody = JSONObject().apply {
+          put("trackingStatus", "sharing_active")
+          put("batteryPercent", battery.first)
+          put("isCharging", battery.second)
+          put("networkType", netType)
+          put("carrierName", carrier)
+          put("wifiSsid", wifiSsid)
+          put("signalStrengthLevel", signalLevel)
+          put("isPhoneActive", isPhoneActive)
+          put("lastPhoneActivityAt", lastPhoneActivityIso)
+          put("isLikelySleeping", isSleeping)
+          put("sleepStartedAt", sleepStartedIso)
+        }
+        val code = httpPostJson(context, "$baseUrl/v1/status", token, statusBody.toString())
+        if (code == 401) {
+          token = refreshAccessToken(context, baseUrl) ?: return
+          httpPostJson(context, "$baseUrl/v1/status", token, statusBody.toString())
+        }
+
+        // 2b. If currently sleeping, upsert ongoing sleep session on server
+        if (isSleeping) {
+          val offSinceMs = BesideBackgroundPrefs.getScreenOffSinceMs(context)
+          if (offSinceMs > 0L) {
+            val nowMs = System.currentTimeMillis()
+            val durationMin = ((nowMs - offSinceMs) / 60_000L).toInt()
+            uploadSleepSession(context, offSinceMs, nowMs, durationMin, true, sleepStartedIso)
+          }
+        }
+
+        // 3. Poll partner status + latest location + messages (works without Google/FCM!)
+        val pairingRes = httpGetJson(baseUrl + "/v1/pairing/status", token)
+        if (pairingRes.first == 401) {
+          token = refreshAccessToken(context, baseUrl) ?: return
+        }
+        val pairingJson = if (pairingRes.first == 200) JSONObject(pairingRes.second) else null
+        val isPaired = pairingJson?.optBoolean("isPaired", false) ?: false
+        val partnerObj = pairingJson?.optJSONObject("partner")
+
+        if (isPaired && partnerObj != null) {
+          val isFa = BesideBackgroundPrefs.getLanguage(context) == "fa"
+          val pName = partnerObj.optString("name", if (isFa) "همسفر" else "Partner")
+          val pBat = partnerObj.optInt("batteryPercent", 0)
+          val pChg = partnerObj.optBoolean("isCharging", false)
+          val pNet = partnerObj.optString("networkType", "offline")
+          val pCarrier = partnerObj.optString("carrierName", "")
+          val pWifi = partnerObj.optString("wifiSsid", "")
+          val pMove = partnerObj.optString("movementStatus", "stationary")
+          val pLastSeen = partnerObj.optString("lastSeenAt", "")
+          evaluatePartnerBattery(context, partnerObj.optString("id"), pName, pBat, pChg, pLastSeen, isFa)
+          val pSleeping = partnerObj.optBoolean("isLikelySleeping", false)
+
+          // Fetch partner latest location for place matching & arrival/departure alerts
+          val histRes = httpGetJson("$baseUrl/v1/history", token)
+          var currentPlaceName: String? = null
+          if (histRes.first == 200) {
+            val histJson = JSONObject(histRes.second)
+            val locs = histJson.optJSONArray("locations") ?: JSONArray()
+            for (i in 0 until locs.length()) {
+              val item = locs.optJSONObject(i) ?: continue
+              if (item.optString("userId") != userId) {
+                val pLat = item.optDouble("latitude", Double.NaN)
+                val pLon = item.optDouble("longitude", Double.NaN)
+                val pAcc = item.optDouble("accuracyMeters", 50.0)
+                if (!pLat.isNaN() && !pLon.isNaN() && pAcc <= 120.0) {
+                  currentPlaceName = evaluateAndNotifyPartnerPlace(
+                    context, pName, pLat, pLon, isFa, item
+                  )
+                }
+                break
+              }
+            }
+          }
+
+          // Update persistent partner notification natively
+          val netDisplay = formatNetworkDisplay(pNet, pCarrier, pWifi, isFa)
+          val statusDisplay = when {
+            pSleeping -> if (isFa) "در خواب" else "Sleeping"
+            !currentPlaceName.isNullOrBlank() -> if (isFa) "در $currentPlaceName" else "At $currentPlaceName"
+            pMove == "driving" -> if (isFa) "در حال رانندگی" else "Driving"
+            pMove == "walking" -> if (isFa) "در حال پیاده‌روی" else "Walking"
+            pMove == "running" -> if (isFa) "در حال دویدن" else "Running"
+            pMove == "cycling" -> if (isFa) "دوچرخه‌سواری" else "Cycling"
+            else -> if (isFa) "ساکن" else "Stationary"
+          }
+          val batText = if (pLastSeen.isBlank()) "—" else "$pBat%${if (pChg) " ⚡" else ""}"
+          val isOnline = pNet != "offline" && pLastSeen.isNotBlank()
+          BesideBackgroundPrefs.showPersistentPartnerBanner(
+            context = context,
+            title = pName,
+            statusText = statusDisplay,
+            batteryText = batText,
+            netText = netDisplay,
+            timeText = if (isFa) "زنده" else "Live",
+            isCharging = pChg,
+            isOnline = isOnline
+          )
+
+          // Poll messages and notify on new partner message
+          val msgRes = httpGetJson("$baseUrl/v1/messages", token)
+          if (msgRes.first == 200) {
+            val msgs = JSONObject(msgRes.second).optJSONArray("messages") ?: JSONArray()
+            val lastSeenMsgId = BesideBackgroundPrefs.getLastMessageId(context)
+            var newestPartnerMsgId = ""
+            var newestPartnerText = ""
+            for (i in 0 until msgs.length()) {
+              val m = msgs.optJSONObject(i) ?: continue
+              if (m.optString("senderId") != userId) {
+                newestPartnerMsgId = m.optString("id")
+                newestPartnerText = m.optString("text")
+              }
+            }
+            if (newestPartnerMsgId.isNotBlank()) {
+              if (lastSeenMsgId.isNotBlank() && newestPartnerMsgId != lastSeenMsgId) {
+                BesideBackgroundPrefs.showPartnerEventNotification(context, pName, newestPartnerText)
+              }
+              BesideBackgroundPrefs.setLastMessageId(context, newestPartnerMsgId)
+            }
+          }
+        }
+      } catch (_: Exception) {
+        // Transient network error; will retry next tick
+      }
+    }
+
+    private fun evaluateAndNotifyPartnerPlace(
+      context: Context,
+      partnerName: String,
+      lat: Double,
+      lon: Double,
+      isFa: Boolean,
+      sample: JSONObject
+    ): String? {
+      val places = try {
+        val array = JSONArray(BesideBackgroundPrefs.getSavedPlacesJson(context))
+        (0 until array.length()).mapNotNull { array.optJSONObject(it) }
+          .filter { it.optString("id").isNotBlank() && it.optString("name").isNotBlank() &&
+            it.optDouble("latitude", Double.NaN).isFinite() && it.optDouble("longitude", Double.NaN).isFinite() }
+      } catch (_: Exception) { emptyList<JSONObject>() }
+      val file = java.io.File(context.filesDir, "beside_partner_presence.json")
+      val previous = try { JSONObject(file.readText()) } catch (_: Exception) { JSONObject() }
+      val partnerId = sample.optString("userId")
+      val config = places.map {
+        "${it.optString("id")}:${it.optDouble("latitude")}:${it.optDouble("longitude")}:${it.optDouble("radiusMeters", 150.0)}"
+      }.sorted().joinToString("|")
+      val previousId = previous.optString("placeId", "")
+      val sameConfig = previous.optString("partnerId") == partnerId && previous.optString("config") == config
+      fun distance(place: JSONObject) = haversineMeters(
+        lat, lon, place.optDouble("latitude"), place.optDouble("longitude")
+      )
+      val previousPlace = places.find { it.optString("id") == previousId }
+      val retained = if (sameConfig && previousPlace != null &&
+        distance(previousPlace) <= previousPlace.optDouble("radiusMeters", 150.0) + 25.0) previousPlace else null
+      val matched = retained ?: places.filter { distance(it) <= it.optDouble("radiusMeters", 150.0) }
+        .minByOrNull { distance(it) }
+      val name = matched?.optString("name")
+      val targetId = matched?.optString("id") ?: ""
+      val fixMs = try {
+        val raw = sample.optString("recordedAt").replace(Regex("\\.(\\d+)(?=Z|[+-]\\d\\d:\\d\\d$)")) {
+          "." + it.groupValues[1].take(3).padEnd(3, '0')
+        }
+        val pattern = if (raw.contains('.')) "yyyy-MM-dd'T'HH:mm:ss.SSSX" else "yyyy-MM-dd'T'HH:mm:ssX"
+        java.text.SimpleDateFormat(pattern, java.util.Locale.US).apply { isLenient = false }.parse(raw)?.time ?: 0L
+      } catch (_: Exception) { 0L }
+      val now = System.currentTimeMillis()
+      if (partnerId.isBlank() || fixMs <= 0L || fixMs > now + 30_000L || now - fixMs > 240_000L ||
+        sample.optString("confidence") == "low") return name
+      val lastFix = previous.optLong("lastFixMs", 0L)
+      if (sameConfig && fixMs <= lastFix) return name
+
+      var stableId = previousId
+      var pendingId = previous.optString("pendingId", "")
+      var pendingSince = previous.optLong("pendingSince", 0L)
+      var event: String? = null
+      if (!sameConfig || lastFix == 0L || fixMs - lastFix > 300_000L) {
+        stableId = targetId
+        pendingId = ""
+        pendingSince = 0L
+      } else if (targetId == stableId) {
+        pendingId = ""
+        pendingSince = 0L
+      } else if (pendingSince == 0L || pendingId != targetId) {
+        pendingId = targetId
+        pendingSince = fixMs
+      } else if (fixMs - pendingSince >= 45_000L) {
+        event = if (targetId.isNotBlank()) "arrival" else "departure"
+        stableId = targetId
+        pendingId = ""
+        pendingSince = 0L
+      }
+      val next = JSONObject().apply {
+        put("partnerId", partnerId)
+        put("config", config)
+        put("placeId", stableId)
+        put("lastFixMs", fixMs)
+        put("pendingId", pendingId)
+        put("pendingSince", pendingSince)
+      }
+      try {
+        val tmp = java.io.File(context.filesDir, "beside_partner_presence.${android.os.Process.myPid()}.tmp")
+        tmp.writeText(next.toString())
+        if (!tmp.renameTo(file)) return name
+      } catch (_: Exception) { return name }
+      if (event == "arrival" && matched?.optBoolean("notifyArrival", true) == true && name != null) {
+        val title = if (isFa) "$partnerName به $name رسید" else "$partnerName arrived at $name"
+        val body = if (isFa) "موقعیت همسفر تایید شد." else "Confirmed via location update."
+        BesideBackgroundPrefs.showPartnerEventNotification(context, title, body)
+      } else if (event == "departure" && previousPlace?.optBoolean("notifyDeparture", true) == true) {
+        val oldName = previousPlace.optString("name")
+        val title = if (isFa) "$partnerName از $oldName خارج شد" else "$partnerName left $oldName"
+        val body = if (isFa) "خروج همسفر ثبت شد." else "Departure detected via location update."
+        BesideBackgroundPrefs.showPartnerEventNotification(context, title, body)
+      }
+      return name
+    }
+
+    private fun uploadSleepSession(
+      context: Context,
+      sleepStartMs: Long,
+      wakeMs: Long,
+      durationMin: Int,
+      isOngoing: Boolean,
+      sleepStartIsoOverride: String
+    ) {
+      val baseUrl = BesideBackgroundPrefs.getServerBaseUrl(context)
+      var token = BesideBackgroundPrefs.getAccessToken(context)
+      val userId = BesideBackgroundPrefs.getUserId(context)
+      if (baseUrl.isBlank() || token.isBlank() || userId.isBlank()) return
+      try {
+        val dateKey = BesideBackgroundPrefs.formatLocalDateKey(wakeMs)
+        val payload = JSONObject().apply {
+          put("id", "sleep-$userId-$dateKey")
+          put("dateKey", dateKey)
+          put("sleepStart", BesideBackgroundPrefs.formatLocalTimeHHmm(sleepStartMs))
+          put("wakeTime", if (isOngoing) "" else BesideBackgroundPrefs.formatLocalTimeHHmm(wakeMs))
+          put("durationMinutes", durationMin)
+          put("isOngoing", isOngoing)
+          put(
+            "confidenceNote",
+            if (isOngoing) "Phone screen off & stationary"
+            else "Detected from continuous screen-off & stationary window"
+          )
+        }
+        val code = httpPostJson(context, "$baseUrl/v1/sleep", token, payload.toString())
+        if (code == 401) {
+          token = refreshAccessToken(context, baseUrl) ?: return
+          httpPostJson(context, "$baseUrl/v1/sleep", token, payload.toString())
+        }
+      } catch (_: Exception) {
+        // Ignore transient network errors
+      }
+    }
+
+    private fun formatNetworkDisplay(net: String, carrier: String, wifiSsid: String, isFa: Boolean): String {
+      return when (net) {
+        "offline" -> if (isFa) "آفلاین" else "Offline"
+        "wifi" -> if (wifiSsid.isNotBlank()) "Wi-Fi • $wifiSsid" else if (isFa) "وای‌فای" else "Wi-Fi"
+        else -> {
+          val gen = when (net) {
+            "5g" -> "5G"
+            "4.5g" -> "4.5G"
+            "4g" -> "4G"
+            "3g" -> "3G"
+            else -> if (isFa) "موبایل" else "Mobile"
+          }
+          if (carrier.isNotBlank()) "$gen • $carrier" else gen
+        }
+      }
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun getBestLastKnownLocation(context: Context): Location? {
+      val fine = ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
+      if (!fine) return null
+      val cancellation = com.google.android.gms.tasks.CancellationTokenSource()
+      val fresh = try {
+        val request = com.google.android.gms.location.CurrentLocationRequest.Builder()
+          .setPriority(com.google.android.gms.location.Priority.PRIORITY_HIGH_ACCURACY)
+          .setMaxUpdateAgeMillis(3_000L)
+          .setDurationMillis(10_000L)
+          .build()
+        val task = com.google.android.gms.location.LocationServices.getFusedLocationProviderClient(context)
+          .getCurrentLocation(request, cancellation.token)
+        com.google.android.gms.tasks.Tasks.await(task, 12, TimeUnit.SECONDS)
+      } catch (_: Exception) { null } finally { cancellation.cancel() }
+      fun isRecent(location: Location?) = location != null && location.hasAccuracy() && location.accuracy <= 50f &&
+        location.time > 0L && System.currentTimeMillis() - location.time in -3_000L..15_000L
+      if (isRecent(fresh)) return fresh
+      return try {
+        val manager = context.getSystemService(Context.LOCATION_SERVICE) as LocationManager
+        listOf(LocationManager.GPS_PROVIDER, LocationManager.NETWORK_PROVIDER, LocationManager.PASSIVE_PROVIDER)
+          .mapNotNull { provider -> try { manager.getLastKnownLocation(provider) } catch (_: Exception) { null } }
+          .filter { isRecent(it) }.maxByOrNull { it.time }
+      } catch (_: Exception) { null }
+    }
+
+    private fun refreshAccessToken(context: Context, baseUrl: String): String? {
+      val refresh = BesideBackgroundPrefs.getRefreshToken(context)
+      if (refresh.isBlank()) return null
+      return try {
+        val body = JSONObject().put("refreshToken", refresh).toString()
+        val conn = (URL("$baseUrl/v1/auth/refresh").openConnection() as HttpURLConnection).apply {
+          requestMethod = "POST"
+          connectTimeout = 10_000
+          readTimeout = 10_000
+          doOutput = true
+          setRequestProperty("Content-Type", "application/json")
+        }
+        OutputStreamWriter(conn.outputStream).use { it.write(body) }
+        if (conn.responseCode == 200) {
+          val resp = BufferedReader(InputStreamReader(conn.inputStream)).use { it.readText() }
+          val json = JSONObject(resp)
+          val newAccess = json.optString("accessToken")
+          val newRefresh = json.optString("refreshToken", refresh)
+          if (newAccess.isNotBlank()) {
+            BesideBackgroundPrefs.updateTokens(context, newAccess, newRefresh)
+            newAccess
+          } else null
+        } else {
+          null
+        }
+      } catch (_: Exception) {
+        null
+      }
+    }
+
+    private fun httpPostJson(context: Context, urlStr: String, token: String, jsonBody: String): Int {
+      return try {
+        val conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
+          requestMethod = "POST"
+          connectTimeout = 10_000
+          readTimeout = 10_000
+          doOutput = true
+          setRequestProperty("Content-Type", "application/json")
+          setRequestProperty("Authorization", "Bearer $token")
+        }
+        OutputStreamWriter(conn.outputStream).use { it.write(jsonBody) }
+        conn.responseCode
+      } catch (_: Exception) {
+        -1
+      }
+    }
+
+    private fun httpGetJson(urlStr: String, token: String): Pair<Int, String> {
+      return try {
+        val conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
+          requestMethod = "GET"
+          connectTimeout = 10_000
+          readTimeout = 10_000
+          setRequestProperty("Authorization", "Bearer $token")
+        }
+        val code = conn.responseCode
+        val stream = if (code in 200..299) conn.inputStream else conn.errorStream
+        val text = if (stream != null) BufferedReader(InputStreamReader(stream)).use { it.readText() } else ""
+        Pair(code, text)
+      } catch (_: Exception) {
+        Pair(-1, "")
+      }
+    }
+
+    private fun haversineMeters(lat1: Double, lon1: Double, lat2: Double, lon2: Double): Double {
+      val r = 6371000.0
+      val dLat = Math.toRadians(lat2 - lat1)
+      val dLon = Math.toRadians(lon2 - lon1)
+      val a = sin(dLat / 2).pow(2) +
+        cos(Math.toRadians(lat1)) * cos(Math.toRadians(lat2)) * sin(dLon / 2).pow(2)
+      return 2 * r * atan2(sqrt(a), sqrt(1 - a))
+    }
+  }
+}

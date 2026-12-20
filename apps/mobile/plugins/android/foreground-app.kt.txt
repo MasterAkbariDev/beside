@@ -1,0 +1,43 @@
+  private var lastForegroundQueryMs = 0L
+  private var lastForegroundPackage = ""
+
+  @Synchronized
+  fun readForegroundAppName(context: Context): String {
+    val keyguard = context.getSystemService(Context.KEYGUARD_SERVICE) as? android.app.KeyguardManager
+    if (!isPhoneInteractive(context) || keyguard?.isKeyguardLocked == true || !hasUsageStatsPermission(context)) {
+      lastForegroundQueryMs = 0L
+      lastForegroundPackage = ""
+      return ""
+    }
+    return try {
+      val manager = context.getSystemService(Context.USAGE_STATS_SERVICE) as? UsageStatsManager ?: return ""
+      val now = System.currentTimeMillis()
+      // The first query also finds an app that has been open for more than two minutes.
+      val start = if (lastForegroundQueryMs in 1..now) lastForegroundQueryMs else now - 24 * 60 * 60_000L
+      val events = manager.queryEvents(start, now)
+      val event = UsageEvents.Event()
+      while (events.hasNextEvent()) {
+        events.getNextEvent(event)
+        val resumed = event.eventType == UsageEvents.Event.ACTIVITY_RESUMED ||
+          (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q && event.eventType == UsageEvents.Event.MOVE_TO_FOREGROUND)
+        if (resumed && !event.packageName.isNullOrBlank()) {
+          val pkg = event.packageName
+          lastForegroundPackage = if (pkg == "com.android.systemui" || pkg.contains("launcher", ignoreCase = true)) "" else pkg
+        }
+      }
+      lastForegroundQueryMs = now
+      val pkg = lastForegroundPackage
+      if (pkg.isBlank()) return ""
+      if (pkg == context.packageName) return "Beside"
+      val label = try {
+        val pm = context.packageManager
+        pm.getApplicationLabel(pm.getApplicationInfo(pkg, 0))?.toString()?.trim().orEmpty()
+      } catch (_: PackageManager.NameNotFoundException) { "" }
+      if (label.isNotBlank()) label else when {
+        pkg.startsWith("org.telegram.") -> "Telegram"
+        pkg == "com.whatsapp" -> "WhatsApp"
+        pkg == "com.instagram.android" -> "Instagram"
+        else -> pkg.substringAfterLast('.')
+      }
+    } catch (_: Exception) { "" }
+  }

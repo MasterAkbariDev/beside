@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="960" height="260" viewBox="0 0 960 260" role="img" aria-labelledby="title desc">
+  <title id="title">Beside system architecture</title>
+  <desc id="desc">Two Android clients exchange updates through the Go server, which stores data in SQLite.</desc>
+  <rect width="960" height="260" rx="20" fill="#171c2a"/>
+  <g font-family="Arial,sans-serif" text-anchor="middle">
+    <g fill="#252e40" stroke="#44536b" stroke-width="1.5">
+      <rect x="30" y="55" width="210" height="150" rx="16"/><rect x="375" y="55" width="210" height="150" rx="16"/>
+      <rect x="720" y="55" width="210" height="150" rx="16"/>
+    </g>
+    <g fill="#f6adbc" font-size="20" font-weight="700"><text x="135" y="96">Mobile client</text><text x="480" y="96">Go server</text><text x="825" y="96">Mobile client</text></g>
+    <g fill="#c1ccdc" font-size="15"><text x="135" y="127">React Native · Expo</text><text x="135" y="151">Android service</text><text x="480" y="127">REST · SSE</text><text x="480" y="151">SQLite storage</text><text x="825" y="127">React Native · Expo</text><text x="825" y="151">Android service</text></g>
+    <g fill="none" stroke="#8bdcc9" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M250 123h114m-8-7 8 7-8 7M364 141H250m8-7-8 7 8 7"/>
+      <path d="M595 123h114m-8-7 8 7-8 7M709 141H595m8-7-8 7 8 7"/>
+    </g>
+    <text x="480" y="235" fill="#aab8cb" font-size="14">Paired updates flow through the server</text>
+  </g>
+</svg>

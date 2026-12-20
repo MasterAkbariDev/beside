@@ -1,0 +1,90 @@
+    private fun evaluateAndNotifyPartnerPlace(
+      context: Context,
+      partnerName: String,
+      lat: Double,
+      lon: Double,
+      isFa: Boolean,
+      sample: JSONObject
+    ): String? {
+      val places = try {
+        val array = JSONArray(BesideBackgroundPrefs.getSavedPlacesJson(context))
+        (0 until array.length()).mapNotNull { array.optJSONObject(it) }
+          .filter { it.optString("id").isNotBlank() && it.optString("name").isNotBlank() &&
+            it.optDouble("latitude", Double.NaN).isFinite() && it.optDouble("longitude", Double.NaN).isFinite() }
+      } catch (_: Exception) { emptyList<JSONObject>() }
+      val file = java.io.File(context.filesDir, "beside_partner_presence.json")
+      val previous = try { JSONObject(file.readText()) } catch (_: Exception) { JSONObject() }
+      val partnerId = sample.optString("userId")
+      val config = places.map {
+        "${it.optString("id")}:${it.optDouble("latitude")}:${it.optDouble("longitude")}:${it.optDouble("radiusMeters", 150.0)}"
+      }.sorted().joinToString("|")
+      val previousId = previous.optString("placeId", "")
+      val sameConfig = previous.optString("partnerId") == partnerId && previous.optString("config") == config
+      fun distance(place: JSONObject) = haversineMeters(
+        lat, lon, place.optDouble("latitude"), place.optDouble("longitude")
+      )
+      val previousPlace = places.find { it.optString("id") == previousId }
+      val retained = if (sameConfig && previousPlace != null &&
+        distance(previousPlace) <= previousPlace.optDouble("radiusMeters", 150.0) + 25.0) previousPlace else null
+      val matched = retained ?: places.filter { distance(it) <= it.optDouble("radiusMeters", 150.0) }
+        .minByOrNull { distance(it) }
+      val name = matched?.optString("name")
+      val targetId = matched?.optString("id") ?: ""
+      val fixMs = try {
+        val raw = sample.optString("recordedAt").replace(Regex("\\.(\\d+)(?=Z|[+-]\\d\\d:\\d\\d$)")) {
+          "." + it.groupValues[1].take(3).padEnd(3, '0')
+        }
+        val pattern = if (raw.contains('.')) "yyyy-MM-dd'T'HH:mm:ss.SSSX" else "yyyy-MM-dd'T'HH:mm:ssX"
+        java.text.SimpleDateFormat(pattern, java.util.Locale.US).apply { isLenient = false }.parse(raw)?.time ?: 0L
+      } catch (_: Exception) { 0L }
+      val now = System.currentTimeMillis()
+      if (partnerId.isBlank() || fixMs <= 0L || fixMs > now + 30_000L || now - fixMs > 240_000L ||
+        sample.optString("confidence") == "low") return name
+      val lastFix = previous.optLong("lastFixMs", 0L)
+      if (sameConfig && fixMs <= lastFix) return name
+
+      var stableId = previousId
+      var pendingId = previous.optString("pendingId", "")
+      var pendingSince = previous.optLong("pendingSince", 0L)
+      var event: String? = null
+      if (!sameConfig || lastFix == 0L || fixMs - lastFix > 300_000L) {
+        stableId = targetId
+        pendingId = ""
+        pendingSince = 0L
+      } else if (targetId == stableId) {
+        pendingId = ""
+        pendingSince = 0L
+      } else if (pendingSince == 0L || pendingId != targetId) {
+        pendingId = targetId
+        pendingSince = fixMs
+      } else if (fixMs - pendingSince >= 45_000L) {
+        event = if (targetId.isNotBlank()) "arrival" else "departure"
+        stableId = targetId
+        pendingId = ""
+        pendingSince = 0L
+      }
+      val next = JSONObject().apply {
+        put("partnerId", partnerId)
+        put("config", config)
+        put("placeId", stableId)
+        put("lastFixMs", fixMs)
+        put("pendingId", pendingId)
+        put("pendingSince", pendingSince)
+      }
+      try {
+        val tmp = java.io.File(context.filesDir, "beside_partner_presence.${android.os.Process.myPid()}.tmp")
+        tmp.writeText(next.toString())
+        if (!tmp.renameTo(file)) return name
+      } catch (_: Exception) { return name }
+      if (event == "arrival" && matched?.optBoolean("notifyArrival", true) == true && name != null) {
+        val title = if (isFa) "$partnerName به $name رسید" else "$partnerName arrived at $name"
+        val body = if (isFa) "موقعیت همسفر تایید شد." else "Confirmed via location update."
+        BesideBackgroundPrefs.showPartnerEventNotification(context, title, body)
+      } else if (event == "departure" && previousPlace?.optBoolean("notifyDeparture", true) == true) {
+        val oldName = previousPlace.optString("name")
+        val title = if (isFa) "$partnerName از $oldName خارج شد" else "$partnerName left $oldName"
+        val body = if (isFa) "خروج همسفر ثبت شد." else "Departure detected via location update."
+        BesideBackgroundPrefs.showPartnerEventNotification(context, title, body)
+      }
+      return name
+    }

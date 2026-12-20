@@ -1,0 +1,53 @@
+    private fun sendMovingLocation(context: Context, loc: Location): Boolean {
+      val baseUrl = BesideBackgroundPrefs.getServerBaseUrl(context)
+      var token = BesideBackgroundPrefs.getAccessToken(context)
+      val userId = BesideBackgroundPrefs.getUserId(context)
+      if (baseUrl.isBlank() || token.isBlank() || userId.isBlank()) return false
+      val speed = if (loc.hasSpeed()) loc.speed.toDouble().coerceAtLeast(0.0) else 0.0
+      val movement = when {
+        speed > 4.5 -> "driving"
+        speed > 2.4 -> "running"
+        else -> "walking"
+      }
+      val sample = JSONObject().apply {
+        put("id", "bg-$userId-${loc.time}")
+        put("latitude", loc.latitude)
+        put("longitude", loc.longitude)
+        put("accuracyMeters", loc.accuracy.toDouble())
+        put("speedMps", speed)
+        put("confidence", if (loc.accuracy <= 35f) "high" else "medium")
+        put("recordedAt", BesideBackgroundPrefs.formatIsoUtc(loc.time))
+      }
+      val body = JSONObject().put("movementStatus", movement).put("samples", JSONArray().put(sample)).toString()
+      var code = httpPostJson(context, "$baseUrl/v1/sync/locations", token, body)
+      if (code == 401) {
+        token = refreshAccessToken(context, baseUrl) ?: return false
+        code = httpPostJson(context, "$baseUrl/v1/sync/locations", token, body)
+      }
+      return code in 200..299
+    }
+
+    @Synchronized
+    private fun evaluatePartnerBattery(context: Context, id: String, name: String, battery: Int, charging: Boolean, lastSeen: String, isFa: Boolean) {
+      if (id.isBlank() || battery !in 0..100 || lastSeen.isBlank()) return
+      val seen = try {
+        val format = java.text.SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss'Z'", java.util.Locale.US)
+        format.timeZone = java.util.TimeZone.getTimeZone("UTC")
+        format.parse(lastSeen)?.time ?: return
+      } catch (_: Exception) { return }
+      if (System.currentTimeMillis() - seen !in -30_000L..900_000L) return
+      val prefs = context.getSharedPreferences("beside_partner_battery", Context.MODE_PRIVATE)
+      val previous = prefs.getInt(id, 0)
+      val band = when {
+        charging || battery > 25 -> 0
+        battery <= 10 -> 2
+        battery <= 20 -> maxOf(previous, 1)
+        else -> previous
+      }
+      if (band != previous) prefs.edit().putInt(id, band).apply()
+      if (!charging && band > previous) {
+        val title = if (isFa) "باتری $name کم است" else "$name's battery is low"
+        val body = if (isFa) "باتری همسفر $battery٪ است." else "Your partner's battery is at $battery%."
+        BesideBackgroundPrefs.showPartnerEventNotification(context, title, body)
+      }
+    }
