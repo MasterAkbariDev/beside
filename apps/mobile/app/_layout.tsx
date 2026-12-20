@@ -141,15 +141,17 @@ function RootNavigator() {
       xhr.send();
     };
     connectSse();
+    const syncThenSample = async () => {
+      await syncCloudOnce().catch(() => {});
+      await sampleNativeLocation().catch(() => {});
+    };
     if (AppState.currentState === 'active') {
-      sampleNativeLocation().catch(() => {});
-      syncCloudOnce().catch(() => {});
+      syncThenSample().catch(() => {});
     }
     const appSub = AppState.addEventListener('change', (next) => {
       if (next === 'active') {
         connectSse();
-        sampleNativeLocation().catch(() => {});
-        syncCloudOnce().catch(() => {});
+        syncThenSample().catch(() => {});
       } else {
         if (reconnect) clearTimeout(reconnect);
         const stream = xhr;

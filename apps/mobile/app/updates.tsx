@@ -17,6 +17,16 @@ import {
   rollbackNativeOtaBundle,
 } from '../src/features/tracking/providers/nativeBridge';
 
+function compareSemVer(a: string, b: string): number {
+  const pa = a.split('.').map((n) => parseInt(n, 10) || 0);
+  const pb = b.split('.').map((n) => parseInt(n, 10) || 0);
+  for (let i = 0; i < Math.max(pa.length, pb.length); i++) {
+    const diff = (pa[i] ?? 0) - (pb[i] ?? 0);
+    if (diff !== 0) return diff;
+  }
+  return 0;
+}
+
 export default function UpdatesScreen() {
   const router = useRouter();
   const insets = useSafeAreaInsets();
@@ -27,6 +37,7 @@ export default function UpdatesScreen() {
 
   const [checking, setChecking] = useState(false);
   const [downloadingQuick, setDownloadingQuick] = useState(false);
+  const [quickReleaseNotes, setQuickReleaseNotes] = useState('');
   const [statusNote, setStatusNote] = useState('');
   const [quickStatus, setQuickStatus] = useState<NativeOtaStatus>({
     activeVersion: updateInfo.currentVersion,
@@ -40,8 +51,10 @@ export default function UpdatesScreen() {
     const status = await getNativeOtaStatus();
     setQuickStatus(status);
     const latest = await apiGetOtaLatest(serverBaseUrl, status.runtimeVersion);
+    if (latest.releaseNotes) {
+      setQuickReleaseNotes(latest.releaseNotes);
+    }
 
-    // Automatically download smaller improvements in the background without interrupting
     if (
       latest.hasUpdate &&
       latest.version &&
@@ -64,8 +77,8 @@ export default function UpdatesScreen() {
   }, [serverBaseUrl]);
 
   useEffect(() => {
-    syncQuickUpdates().catch(() => {});
-  }, [syncQuickUpdates]);
+    Promise.allSettled([checkForUpdates(), syncQuickUpdates()]).catch(() => {});
+  }, [checkForUpdates, syncQuickUpdates]);
 
   const onCheck = async () => {
     setChecking(true);
@@ -89,24 +102,46 @@ export default function UpdatesScreen() {
     }
   };
 
+  // Single unified version currently running on this phone
+  const currentVersion = quickStatus.activeVersion || updateInfo.currentVersion;
   const hasPending = Boolean(quickStatus.pendingVersion);
+  const hasFullUpdate =
+    updateInfo.updateAvailable &&
+    compareSemVer(updateInfo.latestVersion, currentVersion) > 0;
 
   const pillLabel = downloadingQuick
     ? 'Updating…'
-    : hasPending
-      ? 'Ready to Apply'
-      : updateInfo.updateAvailable
-        ? updateInfo.isForced
-          ? 'Update Required'
-          : 'Update Available'
+    : hasFullUpdate
+      ? updateInfo.isForced
+        ? 'Update Required'
+        : 'Update Available'
+      : hasPending
+        ? 'Ready to Apply'
         : 'Up to Date';
 
   const pillTone =
-    updateInfo.updateAvailable && updateInfo.isForced
+    hasFullUpdate && updateInfo.isForced
       ? 'danger'
-      : updateInfo.updateAvailable || hasPending
+      : hasFullUpdate || hasPending
         ? 'warning'
         : 'accent';
+
+  const cardTitle = downloadingQuick
+    ? 'Downloading Update…'
+    : hasFullUpdate
+      ? `Version ${updateInfo.latestVersion} Available`
+      : hasPending
+        ? `Version ${quickStatus.pendingVersion} Ready`
+        : `Beside v${currentVersion}`;
+
+  const cardBody = downloadingQuick
+    ? 'Downloading the latest improvements quietly in the background.'
+    : hasFullUpdate
+      ? updateInfo.releaseNotes
+      : hasPending
+        ? quickReleaseNotes ||
+          `Version ${quickStatus.pendingVersion} is downloaded and ready to apply.`
+        : 'You are on the latest version. Beside automatically downloads fixes and improvements in the background.';
 
   return (
     <View
@@ -124,34 +159,29 @@ export default function UpdatesScreen() {
             App Updates
           </Text>
           <Text style={{ color: theme.colors.secondaryText, fontSize: 12 }}>
-            Beside v{quickStatus.activeVersion}
+            Current version: v{currentVersion}
           </Text>
         </View>
         <StatusPill label={pillLabel} tone={pillTone} />
       </View>
 
       <ScrollView contentContainerStyle={styles.content}>
-        {/* Automatic Background Improvements Card */}
         <SurfaceCard elevated>
           <View style={styles.row}>
-            <Sparkles
-              size={22}
-              color={hasPending || downloadingQuick ? '#2DD4BF' : theme.colors.primaryAccent}
-            />
+            {hasPending || downloadingQuick ? (
+              <Sparkles size={22} color="#2DD4BF" />
+            ) : (
+              <CheckCircle2
+                size={22}
+                color={hasFullUpdate ? theme.colors.champagne : theme.colors.primaryAccent}
+              />
+            )}
             <View style={{ flex: 1, gap: 4 }}>
               <Text style={{ color: theme.colors.primaryText, fontSize: 16, fontWeight: '700' }}>
-                {downloadingQuick
-                  ? 'Downloading Improvements…'
-                  : hasPending
-                    ? `Version ${quickStatus.pendingVersion} Ready`
-                    : 'Automatic Updates Active'}
+                {cardTitle}
               </Text>
               <Text style={{ color: theme.colors.secondaryText, fontSize: 13, lineHeight: 19 }}>
-                {downloadingQuick
-                  ? 'Downloading the latest improvements quietly in the background.'
-                  : hasPending
-                    ? `Version ${quickStatus.pendingVersion} is downloaded and will apply automatically in the background after you leave Beside.`
-                    : 'Beside automatically downloads small fixes and improvements in the background without interrupting you.'}
+                {cardBody}
               </Text>
               {quickStatus.lastError ? (
                 <Text style={{ color: '#F59E0B', fontSize: 12, marginTop: 2 }}>
@@ -167,7 +197,24 @@ export default function UpdatesScreen() {
           </View>
         </SurfaceCard>
 
-        {hasPending ? (
+        {hasFullUpdate ? (
+          <SnappyPressable
+            onPress={() => Linking.openURL(updateInfo.downloadUrl)}
+            style={[
+              styles.btn,
+              {
+                backgroundColor: theme.colors.primaryAccent,
+                borderColor: theme.colors.primaryAccent,
+                borderRadius: theme.radii.card,
+              },
+            ]}
+          >
+            <Download size={16} color="#121016" />
+            <Text style={{ color: '#121016', fontWeight: '700', fontSize: 14 }}>
+              Download Beside v{updateInfo.latestVersion}
+            </Text>
+          </SnappyPressable>
+        ) : hasPending ? (
           <SnappyPressable
             onPress={onApplyNow}
             style={[
@@ -185,30 +232,6 @@ export default function UpdatesScreen() {
             </Text>
           </SnappyPressable>
         ) : null}
-
-        {/* Full App Version Card */}
-        <SurfaceCard elevated>
-          <View style={styles.row}>
-            <CheckCircle2
-              size={22}
-              color={
-                updateInfo.updateAvailable
-                  ? theme.colors.champagne
-                  : theme.colors.primaryAccent
-              }
-            />
-            <View style={{ flex: 1, gap: 4 }}>
-              <Text style={{ color: theme.colors.primaryText, fontSize: 16, fontWeight: '700' }}>
-                {updateInfo.updateAvailable
-                  ? `New App Version: v${updateInfo.latestVersion}`
-                  : `Latest Release: v${updateInfo.latestVersion}`}
-              </Text>
-              <Text style={{ color: theme.colors.secondaryText, fontSize: 13, lineHeight: 19 }}>
-                {updateInfo.releaseNotes}
-              </Text>
-            </View>
-          </View>
-        </SurfaceCard>
 
         <SnappyPressable
           onPress={onCheck}
@@ -229,25 +252,6 @@ export default function UpdatesScreen() {
           </Text>
         </SnappyPressable>
 
-        {updateInfo.updateAvailable ? (
-          <SnappyPressable
-            onPress={() => Linking.openURL(updateInfo.downloadUrl)}
-            style={[
-              styles.btn,
-              {
-                backgroundColor: theme.colors.primaryAccent,
-                borderColor: theme.colors.primaryAccent,
-                borderRadius: theme.radii.card,
-              },
-            ]}
-          >
-            <Download size={16} color="#121016" />
-            <Text style={{ color: '#121016', fontWeight: '700', fontSize: 14 }}>
-              Download Beside v{updateInfo.latestVersion}
-            </Text>
-          </SnappyPressable>
-        ) : null}
-
         {quickStatus.hasOtaBundle ? (
           <SnappyPressable
             onPress={onRestoreOriginal}
@@ -262,7 +266,7 @@ export default function UpdatesScreen() {
           >
             <RotateCcw size={15} color={theme.colors.secondaryText} />
             <Text style={{ color: theme.colors.secondaryText, fontWeight: '600', fontSize: 13 }}>
-              Restore Original Version
+              Restore Previous Version
             </Text>
           </SnappyPressable>
         ) : null}

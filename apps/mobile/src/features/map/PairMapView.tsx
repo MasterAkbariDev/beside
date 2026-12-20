@@ -301,8 +301,7 @@ export function PairMapView() {
   const isPartnerStaleOrApprox = presentation !== 'fresh';
   const isPermRestricted =
     partner.trackingStatus === 'permission_revoked' ||
-    partner.trackingStatus === 'location_services_disabled' ||
-    partner.trackingStatus === 'background_restricted';
+    partner.trackingStatus === 'location_services_disabled';
 
   const signalLevel = partner.signalStrengthLevel ?? 3;
   const PartnerNetIcon = isPermRestricted

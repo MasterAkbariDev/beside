@@ -1,4 +1,6 @@
+import Constants from 'expo-constants';
 import * as SecureStore from 'expo-secure-store';
+import appConfig from '../../app.json';
 import { create } from 'zustand';
 import {
   AppUpdateInfo,
@@ -63,6 +65,7 @@ import { PARTNER_ONLINE_WINDOW_MS } from '../features/device-status/timing';
 import { TrackingEngine } from '../features/tracking/engine/TrackingEngine';
 import {
   configureNativeBackgroundSync,
+  getNativeOtaStatus,
   getNativeTrackingEnvironment,
   isNativeTrackingAvailable,
   NativeTrackingEnvironment,
@@ -105,7 +108,7 @@ function pushPersistentPartnerBanner(state: {
       isFa ? 'آفلاین' : 'Unpaired',
       false,
       false,
-    ).catch(() => {});
+    ).catch(() => { });
     return;
   }
   const p = state.partner;
@@ -163,7 +166,7 @@ function pushPersistentPartnerBanner(state: {
     timeText,
     p.isCharging,
     p.isOnline,
-  ).catch(() => {});
+  ).catch(() => { });
 }
 
 
@@ -203,8 +206,8 @@ function updatePartnerPresence(location: {
     timestamp: new Date().toISOString(), isRead: false, severity: 'info',
   };
   useAppStore.setState((s) => ({ alerts: [alert, ...s.alerts] }));
-  getDatabase().then((db) => upsertNotification(db as unknown as SqliteExecutor, alert)).catch(() => {});
-  if (!isNativeTrackingAvailable()) sendPartnerEventNotification(title, body).catch(() => {});
+  getDatabase().then((db) => upsertNotification(db as unknown as SqliteExecutor, alert)).catch(() => { });
+  if (!isNativeTrackingAvailable()) sendPartnerEventNotification(title, body).catch(() => { });
 }
 
 function syncNativeBackgroundConfig(state: {
@@ -227,7 +230,7 @@ function syncNativeBackgroundConfig(state: {
       savedPlacesJson: '[]',
       trackingProfile: state.trackingProfile,
       enabled: false,
-    }).catch(() => {});
+    }).catch(() => { });
     return;
   }
   const compactPlaces = state.savedPlaces.map((pl) => ({
@@ -248,7 +251,7 @@ function syncNativeBackgroundConfig(state: {
     savedPlacesJson: JSON.stringify(compactPlaces),
     trackingProfile: state.trackingProfile,
     enabled: true,
-  }).catch(() => {});
+  }).catch(() => { });
 }
 
 function isDuplicateSavedPlace(
@@ -366,6 +369,8 @@ const trackingEngine = new TrackingEngine({
   },
 });
 
+const APP_VERSION = Constants.expoConfig?.version ?? appConfig.expo?.version ?? '1.0.0';
+
 const DEFAULT_SERVER_URL =
   process.env.EXPO_PUBLIC_API_URL ?? 'https://api.example.com';
 
@@ -415,7 +420,7 @@ function locationFromUpdate(loc: {
   recordedAt?: string;
 }): LocationSample | null {
   if (!loc.id || typeof loc.latitude !== 'number' || typeof loc.longitude !== 'number' ||
-      typeof loc.accuracyMeters !== 'number' || !loc.recordedAt) return null;
+    typeof loc.accuracyMeters !== 'number' || !loc.recordedAt) return null;
   return {
     id: loc.id,
     coordinates: { latitude: loc.latitude, longitude: loc.longitude },
@@ -463,8 +468,8 @@ export const useAppStore = create<AppState>((set, get) => ({
   trackingEnv: null,
   serverBaseUrl: DEFAULT_SERVER_URL,
   updateInfo: {
-    currentVersion: '1.0.1',
-    latestVersion: '1.0.1',
+    currentVersion: APP_VERSION,
+    latestVersion: APP_VERSION,
     isForced: false,
     updateAvailable: false,
     releaseNotes: 'You are on the latest Beside release.',
@@ -563,7 +568,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       SecureStore.setItemAsync(
         'beside_self_profile',
         JSON.stringify(updatedSelf),
-      ).catch(() => {});
+      ).catch(() => { });
       return { selfProfile: updatedSelf };
     });
     const st = get();
@@ -571,13 +576,13 @@ export const useAppStore = create<AppState>((set, get) => ({
       apiUpdateProfile(st.serverBaseUrl, st.authAccessToken, {
         name: patch.name,
         avatarId: patch.avatarId,
-      }).catch(() => {});
+      }).catch(() => { });
     }
   },
   unpairPartner: () => {
     const st = get();
     if (st.isAuthenticated && st.authAccessToken) {
-      apiUnpair(st.serverBaseUrl, st.authAccessToken).catch(() => {});
+      apiUnpair(st.serverBaseUrl, st.authAccessToken).catch(() => { });
     }
     set({
       isPaired: false,
@@ -604,11 +609,9 @@ export const useAppStore = create<AppState>((set, get) => ({
       }
       const nextSelfStatus: TrackingAvailabilityStatus = !env.locationServicesEnabled
         ? 'location_services_disabled'
-        : !env.fineLocationGranted
+        : !env.fineLocationGranted && !env.coarseLocationGranted
           ? 'permission_revoked'
-          : !env.backgroundLocationGranted
-            ? 'background_restricted'
-            : 'sharing_active';
+          : 'sharing_active';
       const statusChanged = nextSelfStatus !== state.selfTrackingStatus;
       set({
         trackingEnv: env,
@@ -629,7 +632,7 @@ export const useAppStore = create<AppState>((set, get) => ({
           lastPhoneActivityAt: env.lastPhoneActivityAt,
           isLikelySleeping: env.isLikelySleeping,
           sleepStartedAt: env.sleepStartedAt,
-        }).catch(() => {});
+        }).catch(() => { });
       }
       pushPersistentPartnerBanner(get());
     } catch {
@@ -646,7 +649,7 @@ export const useAppStore = create<AppState>((set, get) => ({
   },
   completePermissionsOnboarding: () => {
     set({ permissionsOnboarded: true });
-    SecureStore.setItemAsync('beside_permissions_onboarded', '1').catch(() => {});
+    SecureStore.setItemAsync('beside_permissions_onboarded', '1').catch(() => { });
   },
   handleSseEvent: (rawData) => {
     const state = get();
@@ -658,17 +661,19 @@ export const useAppStore = create<AppState>((set, get) => ({
           currentAppName?: string;
         };
         if (state.viewingPartnerActivity && activity.userId === state.partner.id &&
-            typeof activity.currentAppName === 'string') {
+          typeof activity.currentAppName === 'string') {
           if (partnerActivityExpiry) clearTimeout(partnerActivityExpiry);
-          set((s) => ({ partner: {
-            ...s.partner, currentAppName: activity.currentAppName!,
-            isOnline: true, lastUpdatedAt: new Date().toISOString(),
-          } }));
+          set((s) => ({
+            partner: {
+              ...s.partner, currentAppName: activity.currentAppName!,
+              isOnline: true, lastUpdatedAt: new Date().toISOString(),
+            }
+          }));
           partnerActivityExpiry = setTimeout(() => {
             set((s) => ({ partner: { ...s.partner, currentAppName: '' } }));
           }, 15_000);
         }
-      } catch {}
+      } catch { }
       return;
     }
     if (rawData.startsWith('partner_message:')) {
@@ -700,9 +705,9 @@ export const useAppStore = create<AppState>((set, get) => ({
           }));
           getDatabase()
             .then((db) => insertPartnerMessage(db as unknown as SqliteExecutor, msg))
-            .catch(() => {});
+            .catch(() => { });
           const senderName = get().partner.name || (isFa ? 'همسفر' : 'Partner');
-          sendPartnerEventNotification(senderName, msg.text).catch(() => {});
+          sendPartnerEventNotification(senderName, msg.text).catch(() => { });
         }
       } catch {
         // Ignore non-JSON SSE message
@@ -783,8 +788,8 @@ export const useAppStore = create<AppState>((set, get) => ({
                 presentationState: 'fresh',
                 confidence:
                   loc.confidence === 'high' ||
-                  loc.confidence === 'medium' ||
-                  loc.confidence === 'low'
+                    loc.confidence === 'medium' ||
+                    loc.confidence === 'low'
                     ? loc.confidence
                     : 'medium',
               },
@@ -888,8 +893,8 @@ export const useAppStore = create<AppState>((set, get) => ({
               }));
               getDatabase()
                 .then((db) => upsertNotification(db as unknown as SqliteExecutor, alert))
-                .catch(() => {});
-              sendPartnerEventNotification(title, desc).catch(() => {});
+                .catch(() => { });
+              sendPartnerEventNotification(title, desc).catch(() => { });
             }
           }
           pushPersistentPartnerBanner(get());
@@ -1041,11 +1046,11 @@ export const useAppStore = create<AppState>((set, get) => ({
           for (const msg of mapped) {
             getDatabase()
               .then((db) => insertPartnerMessage(db as unknown as SqliteExecutor, msg))
-              .catch(() => {});
+              .catch(() => { });
           }
           const latest = mapped[mapped.length - 1];
           const senderName = get().partner.name || (isFa ? 'همسفر' : 'Partner');
-          sendPartnerEventNotification(senderName, latest.text).catch(() => {});
+          sendPartnerEventNotification(senderName, latest.text).catch(() => { });
         }
       }
     } catch {
@@ -1075,7 +1080,7 @@ export const useAppStore = create<AppState>((set, get) => ({
             .then((enriched) => {
               set({ timelineEntries: enriched });
             })
-            .catch(() => {});
+            .catch(() => { });
         }
       }
       const partnerLoc = partnerLocs[0];
@@ -1098,8 +1103,8 @@ export const useAppStore = create<AppState>((set, get) => ({
             : undefined;
           const stillInPrevHysteresis = Boolean(
             prevPlaceObj &&
-              haversineDistanceMeters(prevPlaceObj.coordinates, coords) <=
-                prevPlaceObj.radiusMeters + 25,
+            haversineDistanceMeters(prevPlaceObj.coordinates, coords) <=
+            prevPlaceObj.radiusMeters + 25,
           );
           const nextPlaceName = matchedPlace
             ? matchedPlace.name
@@ -1129,7 +1134,7 @@ export const useAppStore = create<AppState>((set, get) => ({
                 speedMps: partnerLoc.speedMps,
                 timestamp: partnerLoc.recordedAt,
                 presentationState: !s.partner.isOnline
-                  ? 'cached'
+                  ? 'last_known'
                   : locAgeMs < 180_000
                     ? 'fresh'
                     : locAgeMs < 900_000
@@ -1137,8 +1142,8 @@ export const useAppStore = create<AppState>((set, get) => ({
                       : 'stale',
                 confidence:
                   partnerLoc.confidence === 'high' ||
-                  partnerLoc.confidence === 'medium' ||
-                  partnerLoc.confidence === 'low'
+                    partnerLoc.confidence === 'medium' ||
+                    partnerLoc.confidence === 'low'
                     ? partnerLoc.confidence
                     : 'medium',
               },
@@ -1162,7 +1167,17 @@ export const useAppStore = create<AppState>((set, get) => ({
   },
   checkForUpdates: async () => {
     const baseUrl = get().serverBaseUrl;
-    const current = get().updateInfo.currentVersion;
+    const otaStatus = await getNativeOtaStatus().catch(() => null);
+    const current = (otaStatus?.activeVersion && otaStatus.activeVersion.trim()) || get().updateInfo.currentVersion;
+    const compareSemVer = (a: string, b: string) => {
+      const pa = a.split('.').map((n) => parseInt(n, 10) || 0);
+      const pb = b.split('.').map((n) => parseInt(n, 10) || 0);
+      for (let i = 0; i < Math.max(pa.length, pb.length); i++) {
+        const diff = (pa[i] ?? 0) - (pb[i] ?? 0);
+        if (diff !== 0) return diff;
+      }
+      return 0;
+    };
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), 8000);
     try {
@@ -1174,12 +1189,13 @@ export const useAppStore = create<AppState>((set, get) => ({
         releaseNotes: string;
         downloadUrl: string;
       };
+      const isNewer = compareSemVer(data.latestVersion, current) > 0;
       set({
         updateInfo: {
           currentVersion: current,
-          latestVersion: data.latestVersion,
-          isForced: data.isForced,
-          updateAvailable: data.latestVersion !== current,
+          latestVersion: isNewer ? data.latestVersion : current,
+          isForced: isNewer && data.isForced,
+          updateAvailable: isNewer,
           releaseNotes: data.releaseNotes,
           downloadUrl: data.downloadUrl,
           checkedAt: new Date().toISOString(),
@@ -1210,24 +1226,25 @@ export const useAppStore = create<AppState>((set, get) => ({
   },
 
   sampleNativeLocation: async () => {
-    const state = get();
-    const profile = state.trackingProfile;
+    const initial = get();
     const outcome = await trackingEngine.sampleOnce(
-      profile,
-      (state.selfLocation.speedMps ?? 0) > 0.6,
+      initial.trackingProfile,
+      (initial.selfLocation.speedMps ?? 0) > 0.6,
       false,
     );
     set((s) => ({
       selfLocation: outcome.sample ?? s.selfLocation,
-      selfTrackingStatus: outcome.availabilityStatus,
+      selfTrackingStatus: outcome.sample ? 'sharing_active' : outcome.availabilityStatus,
       diagnostics: outcome.diagnostics,
     }));
-    if (outcome.sample && state.isAuthenticated && state.authAccessToken && state.isPaired) {
+    // Re-read latest store state after async GPS acquisition so we get freshly hydrated/refreshed auth tokens
+    const fresh = get();
+    if (outcome.sample && fresh.isAuthenticated && fresh.authAccessToken) {
       const env = outcome.environment;
       const spd = outcome.sample.speedMps ?? 0;
       const movementStatus =
         spd > 4.5 ? 'driving' : spd > 2.4 ? 'running' : spd > 0.6 ? 'walking' : 'stationary';
-      apiSyncLocations(state.serverBaseUrl, state.authAccessToken, {
+      const payload = {
         batteryPercent: env.batteryPercent,
         isCharging: env.isCharging,
         networkType: env.networkType,
@@ -1250,7 +1267,20 @@ export const useAppStore = create<AppState>((set, get) => ({
             recordedAt: outcome.sample.timestamp,
           },
         ],
-      }).catch(() => {});
+      };
+      const ok = await apiSyncLocations(fresh.serverBaseUrl, fresh.authAccessToken, payload).catch(() => false);
+      if (!ok && fresh.authRefreshToken) {
+        const refreshed = await apiRefreshToken(fresh.serverBaseUrl, fresh.authRefreshToken).catch(() => null);
+        if (refreshed?.accessToken) {
+          await get().setAuthSession({
+            userId: refreshed.userId || fresh.authUserId || '',
+            accessToken: refreshed.accessToken,
+            refreshToken: refreshed.refreshToken || fresh.authRefreshToken,
+            email: fresh.authEmail || '',
+          });
+          await apiSyncLocations(fresh.serverBaseUrl, refreshed.accessToken, payload).catch(() => false);
+        }
+      }
     }
   },
 
@@ -1327,7 +1357,7 @@ export const useAppStore = create<AppState>((set, get) => ({
         dbReady: true,
         authChecked: true,
       });
-      syncNativeGeofences(places).catch(() => {});
+      syncNativeGeofences(places).catch(() => { });
       syncNativeBackgroundConfig(get());
     } catch {
       // Fallback gracefully if SQLite is unavailable (e.g. unit tests)
@@ -1347,7 +1377,7 @@ export const useAppStore = create<AppState>((set, get) => ({
           retention,
         ),
       )
-      .catch(() => {});
+      .catch(() => { });
   },
 
   setHistoryRetention: (historyRetention) => {
@@ -1359,7 +1389,7 @@ export const useAppStore = create<AppState>((set, get) => ({
         await savePreferences(exec, profile, historyRetention);
         await pruneExpiredLocationPoints(exec, historyRetention);
       })
-      .catch(() => {});
+      .catch(() => { });
   },
   toggleOfflineOverlay: () =>
     set((s) => ({ showOfflineOverlay: !s.showOfflineOverlay })),
@@ -1398,13 +1428,13 @@ export const useAppStore = create<AppState>((set, get) => ({
     };
     set((s) => {
       const next = [...s.savedPlaces, created];
-      syncNativeGeofences(next).catch(() => {});
+      syncNativeGeofences(next).catch(() => { });
       setTimeout(() => syncNativeBackgroundConfig(get()), 0);
       return { savedPlaces: next };
     });
     getDatabase()
       .then((db) => upsertPlace(db as unknown as SqliteExecutor, created))
-      .catch(() => {});
+      .catch(() => { });
   },
 
   updatePlaceRadius: (id, radiusMeters) => {
@@ -1415,35 +1445,35 @@ export const useAppStore = create<AppState>((set, get) => ({
     }));
     const updated = get().savedPlaces.find((p) => p.id === id);
     if (updated) {
-      syncNativeGeofences(get().savedPlaces).catch(() => {});
+      syncNativeGeofences(get().savedPlaces).catch(() => { });
       getDatabase()
         .then((db) => upsertPlace(db as unknown as SqliteExecutor, updated))
-        .catch(() => {});
+        .catch(() => { });
     }
   },
 
   updateSavedPlace: (place) => {
     set((s) => {
       const next = s.savedPlaces.map((p) => (p.id === place.id ? place : p));
-      syncNativeGeofences(next).catch(() => {});
+      syncNativeGeofences(next).catch(() => { });
       setTimeout(() => syncNativeBackgroundConfig(get()), 0);
       return { savedPlaces: next };
     });
     getDatabase()
       .then((db) => upsertPlace(db as unknown as SqliteExecutor, place))
-      .catch(() => {});
+      .catch(() => { });
   },
 
   deleteSavedPlace: (placeId) => {
     set((s) => {
       const next = s.savedPlaces.filter((p) => p.id !== placeId);
-      syncNativeGeofences(next).catch(() => {});
+      syncNativeGeofences(next).catch(() => { });
       setTimeout(() => syncNativeBackgroundConfig(get()), 0);
       return { savedPlaces: next };
     });
     getDatabase()
       .then((db) => deletePlace(db as unknown as SqliteExecutor, placeId))
-      .catch(() => {});
+      .catch(() => { });
   },
 
   acceptPlaceSuggestion: (suggestionId, name) => {
@@ -1472,7 +1502,7 @@ export const useAppStore = create<AppState>((set, get) => ({
     };
     set((s) => {
       const next = [...s.savedPlaces, newPlace];
-      syncNativeGeofences(next).catch(() => {});
+      syncNativeGeofences(next).catch(() => { });
       return {
         savedPlaces: next,
         placeSuggestions: s.placeSuggestions.filter(
@@ -1482,7 +1512,7 @@ export const useAppStore = create<AppState>((set, get) => ({
     });
     getDatabase()
       .then((db) => upsertPlace(db as unknown as SqliteExecutor, newPlace))
-      .catch(() => {});
+      .catch(() => { });
   },
 
   dismissPlaceSuggestion: (suggestionId) =>
@@ -1504,7 +1534,7 @@ export const useAppStore = create<AppState>((set, get) => ({
     set((s) => ({ partnerMessages: [...s.partnerMessages, msg] }));
     getDatabase()
       .then((db) => insertPartnerMessage(db as unknown as SqliteExecutor, msg))
-      .catch(() => {});
+      .catch(() => { });
     const st = get();
     if (st.isAuthenticated && st.authAccessToken) {
       apiPostMessage(st.serverBaseUrl, st.authAccessToken, msg.id, msg.text)
@@ -1517,28 +1547,28 @@ export const useAppStore = create<AppState>((set, get) => ({
             }));
           }
         })
-        .catch(() => {});
+        .catch(() => { });
     }
   },
 
   sendQuickCheckIn: (message) => {
     get().sendPartnerMessage(message);
-      const partnerLabel = get().partner.name || 'your partner';
-      const alert: PairAlert = {
-        id: `alert-${Date.now()}`,
-        category: 'check_in',
-        title: `You sent: ${message}`,
-        description: `Delivered to ${partnerLabel} with your current confirmed location.`,
-        timestamp: new Date().toISOString(),
-        isRead: true,
-        severity: 'info',
-      };
+    const partnerLabel = get().partner.name || 'your partner';
+    const alert: PairAlert = {
+      id: `alert-${Date.now()}`,
+      category: 'check_in',
+      title: `You sent: ${message}`,
+      description: `Delivered to ${partnerLabel} with your current confirmed location.`,
+      timestamp: new Date().toISOString(),
+      isRead: true,
+      severity: 'info',
+    };
     set((s) => ({
       alerts: [alert, ...s.alerts],
     }));
     getDatabase()
       .then((db) => upsertNotification(db as unknown as SqliteExecutor, alert))
-      .catch(() => {});
+      .catch(() => { });
   },
 
   acceptSafetyRequest: () => {
@@ -1558,7 +1588,7 @@ export const useAppStore = create<AppState>((set, get) => ({
     }));
     getDatabase()
       .then((db) => upsertNotification(db as unknown as SqliteExecutor, alert))
-      .catch(() => {});
+      .catch(() => { });
   },
 
   snoozeSafetyRequest: () => {
@@ -1574,7 +1604,7 @@ export const useAppStore = create<AppState>((set, get) => ({
     }));
     getDatabase()
       .then((db) => markAllNotificationsRead(db as unknown as SqliteExecutor))
-      .catch(() => {});
+      .catch(() => { });
   },
 
   startOfflineDownload: (packageId) => {
@@ -1619,7 +1649,7 @@ export const useAppStore = create<AppState>((set, get) => ({
           .then((db) =>
             upsertMapPackage(db as unknown as SqliteExecutor, donePkg),
           )
-          .catch(() => {});
+          .catch(() => { });
       })
       .catch(() => {
         set((s) => ({
@@ -1633,7 +1663,7 @@ export const useAppStore = create<AppState>((set, get) => ({
   },
 
   cancelOfflineDownload: (packageId) => {
-    cancelOfflineRegionDownload(packageId).catch(() => {});
+    cancelOfflineRegionDownload(packageId).catch(() => { });
     set((s) => ({
       offlinePackages: s.offlinePackages.map((pkg) =>
         pkg.id === packageId
@@ -1657,9 +1687,9 @@ export const useAppStore = create<AppState>((set, get) => ({
         pkg.id === packageId ? resetPkg : pkg,
       ),
     }));
-    deleteOfflineRegionPack(packageId).catch(() => {});
+    deleteOfflineRegionPack(packageId).catch(() => { });
     getDatabase()
       .then((db) => upsertMapPackage(db as unknown as SqliteExecutor, resetPkg))
-      .catch(() => {});
+      .catch(() => { });
   },
 }));
