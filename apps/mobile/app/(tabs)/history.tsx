@@ -1,81 +1,251 @@
-import React, { useMemo, useState } from 'react';
-import { Modal, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import {
+  Dimensions,
+  FlatList,
+  NativeScrollEvent,
+  NativeSyntheticEvent,
+  Pressable,
+  StyleSheet,
+  Text,
+  View,
+} from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useRouter } from 'expo-router';
-import { Camera, Map, Marker } from '@maplibre/maplibre-react-native';
 import {
-  Activity,
-  Bike,
-  Calendar,
-  Car,
-  ChevronRight,
+  Camera,
+  type CameraRef,
+  GeoJSONSource,
+  Layer,
+  Map,
+  Marker,
+} from '@maplibre/maplibre-react-native';
+import {
+  ArrowRight,
   Clock,
-  Footprints,
   MapPin,
+  Pause,
   Play,
   Route,
-  X,
 } from 'lucide-react-native';
 import { useThemedMapStyle } from '../../src/features/map/themedMapStyle';
 import { TimelineEntry } from '../../src/types/domain';
 import { useTheme } from '../../src/theme/ThemeProvider';
 import { useAppStore } from '../../src/stores/useAppStore';
-import { SurfaceCard } from '../../src/components/SurfaceCard';
-import { formatDurationMinutes } from '../../src/utils/format';
-import { StatusIllustration, MovementStatusKind } from '../../src/components/StatusIllustration';
+import { SnappyPressable } from '../../src/components/SnappyPressable';
+import { formatDurationMinutes, formatLocalDateKey } from '../../src/utils/format';
+import {
+  buildElevatedArc,
+  samplePointAt,
+} from '../../src/features/journey-history/arcGeometry';
+import {
+  fontForLang,
+  getTranslations,
+  translateMovementStatus,
+} from '../../src/i18n/translations';
 import { PlaceIllustration } from '../../src/components/PlaceIllustration';
-import { fontForLang, getTranslations } from '../../src/i18n/translations';
 
-const DATES = ['Today', 'Yesterday', 'Dec 15', 'Dec 14'] as const;
 type HistoryKindFilter = 'all' | 'trip' | 'stay';
+
+const SCREEN_W = Dimensions.get('window').width;
+const CARD_GAP = 12;
+const CARD_WIDTH = Math.min(360, SCREEN_W - 44);
+const SNAP_INTERVAL = CARD_WIDTH + CARD_GAP;
+
+function formatHm(val: string): string {
+  if (!val || val.length <= 5) return val || '—';
+  const d = new Date(val);
+  if (Number.isNaN(d.getTime())) return val;
+  return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+}
+
+function dateKeyFromEntry(entry: TimelineEntry): string {
+  const ms = Date.parse(entry.startTime);
+  if (Number.isFinite(ms)) {
+    return formatLocalDateKey(new Date(ms));
+  }
+  return formatLocalDateKey();
+}
 
 export default function HistoryScreen() {
   const { theme } = useTheme();
   const insets = useSafeAreaInsets();
   const router = useRouter();
+  const cameraRef = useRef<CameraRef>(null);
+
   const partner = useAppStore((s) => s.partner);
   const timelineEntries = useAppStore((s) => s.timelineEntries);
   const language = useAppStore((s) => s.language);
   const t = getTranslations(language);
+  const isFa = language === 'fa';
+  const mapStyleUrl = useThemedMapStyle(theme.mode, false, theme.preset);
 
-  const [selectedDate, setSelectedDate] = useState('Today');
   const [kindFilter, setKindFilter] = useState<HistoryKindFilter>('all');
-  const [previewStay, setPreviewStay] = useState<TimelineEntry | null>(null);
-  const mapStyleUrl = useThemedMapStyle(theme.mode);
+  const [selectedDateKey, setSelectedDateKey] = useState<string>('all');
+  const [activeIndex, setActiveIndex] = useState(0);
 
-  const formatEntryTime = (val: string) => {
-    if (!val || val.length <= 5) return val;
-    const d = new Date(val);
-    if (Number.isNaN(d.getTime())) return val;
-    return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
-  };
-  const isRtl = language === 'fa';
+  // Replay state
+  const [playing, setPlaying] = useState(false);
+  const [replayProgress, setReplayProgress] = useState(0);
+  const [replaySpeed, setReplaySpeed] = useState<1 | 2 | 4>(1);
+
+  const dateTabs = useMemo(() => {
+    const keys = new Set<string>();
+    for (const e of timelineEntries) {
+      keys.add(dateKeyFromEntry(e));
+    }
+    const todayKey = formatLocalDateKey();
+    const yDate = new Date();
+    yDate.setDate(yDate.getDate() - 1);
+    const yesterdayKey = formatLocalDateKey(yDate);
+    const sorted = Array.from(keys).sort().reverse().slice(0, 6);
+    return [
+      { key: 'all', label: isFa ? 'همه روزها' : 'All days' },
+      ...sorted.map((k) => {
+        if (k === todayKey) return { key: k, label: t.history.today };
+        if (k === yesterdayKey) return { key: k, label: t.history.yesterday };
+        const d = new Date(`${k}T12:00:00`);
+        return {
+          key: k,
+          label: Number.isNaN(d.getTime())
+            ? k
+            : d.toLocaleDateString(isFa ? 'fa-IR' : 'en-US', { month: 'short', day: 'numeric' }),
+        };
+      }),
+    ];
+  }, [timelineEntries, isFa, t.history.today, t.history.yesterday]);
 
   const visibleEntries = useMemo(() => {
-    const base =
-      selectedDate === 'Today'
-        ? timelineEntries
-        : selectedDate === 'Yesterday'
-          ? timelineEntries.slice(0, 2)
-          : timelineEntries.filter((e) => e.type === 'stay');
-    if (kindFilter === 'all') return base;
-    return base.filter((e) => e.type === kindFilter);
-  }, [timelineEntries, selectedDate, kindFilter]);
+    return timelineEntries.filter((e) => {
+      if (selectedDateKey !== 'all' && dateKeyFromEntry(e) !== selectedDateKey) return false;
+      if (kindFilter !== 'all' && e.type !== kindFilter) return false;
+      return true;
+    });
+  }, [timelineEntries, selectedDateKey, kindFilter]);
+
+  useEffect(() => {
+    if (activeIndex >= visibleEntries.length) {
+      setActiveIndex(0);
+    }
+    setPlaying(false);
+    setReplayProgress(0);
+  }, [visibleEntries.length, selectedDateKey, kindFilter]);
+
+  const activeEntry = visibleEntries[activeIndex] ?? null;
+
+  const arcData = useMemo(() => {
+    if (!activeEntry || activeEntry.type !== 'trip') return null;
+    const pts = activeEntry.routePoints ?? [];
+    if (pts.length < 2) return null;
+    return buildElevatedArc(pts[0].coordinates, pts[pts.length - 1].coordinates, 40);
+  }, [activeEntry]);
+
+  const groundTrailGeoJson = useMemo(() => {
+    if (!activeEntry?.routePoints || activeEntry.routePoints.length < 2) return null;
+    return {
+      type: 'Feature' as const,
+      properties: {},
+      geometry: {
+        type: 'LineString' as const,
+        coordinates: activeEntry.routePoints.map((p) => [
+          p.coordinates.longitude,
+          p.coordinates.latitude,
+        ]),
+      },
+    };
+  }, [activeEntry]);
+
+  const airArcGeoJson = useMemo(() => {
+    if (!arcData) return null;
+    return {
+      type: 'Feature' as const,
+      properties: {},
+      geometry: { type: 'LineString' as const, coordinates: arcData.airArc },
+    };
+  }, [arcData]);
+
+  const shadowArcGeoJson = useMemo(() => {
+    if (!arcData) return null;
+    return {
+      type: 'Feature' as const,
+      properties: {},
+      geometry: { type: 'LineString' as const, coordinates: arcData.groundShadow },
+    };
+  }, [arcData]);
+
+  // Animate replay marker smoothly along elevated arc + ground shadow
+  useEffect(() => {
+    if (!playing || !arcData) return;
+    const stepMs = 40;
+    const totalMs = Math.max(2500, 9000 / replaySpeed);
+    const id = setInterval(() => {
+      setReplayProgress((prev) => {
+        const next = prev + stepMs / totalMs;
+        if (next >= 1) {
+          setPlaying(false);
+          return 1;
+        }
+        return next;
+      });
+    }, stepMs);
+    return () => clearInterval(id);
+  }, [playing, arcData, replaySpeed]);
+
+  // Frame map camera whenever active card changes
+  useEffect(() => {
+    if (!activeEntry || !cameraRef.current) return;
+    if (arcData) {
+      const lats = arcData.airArc.map((p) => p[1]).concat(arcData.groundShadow.map((p) => p[1]));
+      const lons = arcData.airArc.map((p) => p[0]).concat(arcData.groundShadow.map((p) => p[0]));
+      const padLat = Math.max(0.004, (Math.max(...lats) - Math.min(...lats)) * 0.25);
+      const padLon = Math.max(0.004, (Math.max(...lons) - Math.min(...lons)) * 0.25);
+      cameraRef.current.fitBounds(
+        [
+          Math.min(...lons) - padLon,
+          Math.min(...lats) - padLat,
+          Math.max(...lons) + padLon,
+          Math.max(...lats) + padLat,
+        ],
+        { padding: { top: 44, right: 44, bottom: 72, left: 44 }, duration: 480 },
+      );
+    } else if (activeEntry.coordinates) {
+      cameraRef.current.easeTo({
+        center: [activeEntry.coordinates.longitude, activeEntry.coordinates.latitude],
+        zoom: 15.2,
+        duration: 460,
+      });
+    }
+  }, [activeEntry, arcData]);
+
+  const replayAirPos = arcData ? samplePointAt(arcData.airArc, replayProgress) : null;
+  const replayGroundPos = arcData ? samplePointAt(arcData.groundShadow, replayProgress) : null;
 
   const summary = useMemo(() => {
     const trips = visibleEntries.filter((e) => e.type === 'trip');
-    const totalKm = trips.reduce((acc, tItem) => acc + (tItem.distanceKm ?? 0), 0);
-    const totalTravelMin = trips.reduce(
-      (acc, tItem) => acc + tItem.durationMinutes,
-      0,
-    );
-    const placesCount = visibleEntries.filter((e) => e.type === 'stay').length;
-    return {
-      totalKm: totalKm.toFixed(1),
-      totalTravelMin,
-      placesCount,
-    };
+    const km = trips.reduce((sum, item) => sum + (item.distanceKm ?? 0), 0);
+    const min = trips.reduce((sum, item) => sum + (item.durationMinutes || 0), 0);
+    const stays = visibleEntries.filter((e) => e.type === 'stay').length;
+    return { km: km.toFixed(1), min, stays };
   }, [visibleEntries]);
+
+  const handleMomentumEnd = (e: NativeSyntheticEvent<NativeScrollEvent>) => {
+    const x = e.nativeEvent.contentOffset.x;
+    const idx = Math.max(0, Math.min(visibleEntries.length - 1, Math.round(x / SNAP_INTERVAL)));
+    if (idx !== activeIndex) {
+      setActiveIndex(idx);
+      setPlaying(false);
+      setReplayProgress(0);
+    }
+  };
+
+  const togglePlay = () => {
+    if (!arcData) return;
+    if (replayProgress >= 0.99) setReplayProgress(0);
+    setPlaying((p) => !p);
+  };
+
+  const cycleSpeed = () => {
+    setReplaySpeed((s) => (s === 1 ? 2 : s === 2 ? 4 : 1));
+  };
 
   return (
     <View
@@ -84,91 +254,43 @@ export default function HistoryScreen() {
         { backgroundColor: theme.colors.background, paddingTop: insets.top + 8 },
       ]}
     >
-      <View style={styles.header}>
-        <View>
+      {/* Header + Summary Pill */}
+      <View style={[styles.header, isFa && { flexDirection: 'row-reverse' }]}>
+        <View style={{ flex: 1 }}>
           <Text
             style={[
               styles.title,
               {
                 color: theme.colors.primaryText,
                 fontFamily: fontForLang(language, 'bold'),
+                textAlign: isFa ? 'right' : 'left',
               },
             ]}
           >
             {t.history.title}
           </Text>
           <Text
-            style={[
-              styles.subtitle,
-              {
-                color: theme.colors.secondaryText,
-                fontFamily: fontForLang(language, 'regular'),
-              },
-            ]}
+            style={{
+              color: theme.colors.secondaryText,
+              fontSize: 12,
+              textAlign: isFa ? 'right' : 'left',
+            }}
           >
-            {partner.name} • {t.history.subtitle}
+            {summary.km} km • {formatDurationMinutes(summary.min, language)} • {summary.stays}{' '}
+            {isFa ? 'توقف' : 'stays'}
           </Text>
         </View>
-        <Calendar size={20} color={theme.colors.primaryAccent} />
+        {visibleEntries.length > 0 && (
+          <View style={[styles.counterPill, { backgroundColor: theme.colors.surface, borderColor: theme.colors.border }]}>
+            <Text style={{ color: theme.colors.primaryAccent, fontSize: 12, fontWeight: '700' }}>
+              {activeIndex + 1} / {visibleEntries.length}
+            </Text>
+          </View>
+        )}
       </View>
 
-      {/* Date Row */}
-      <ScrollView
-        horizontal
-        showsHorizontalScrollIndicator={false}
-        contentContainerStyle={styles.dateRow}
-        style={styles.dateScroll}
-      >
-        {DATES.map((d) => {
-          const active = selectedDate === d;
-          const label =
-            d === 'Today'
-              ? t.history.today
-              : d === 'Yesterday'
-                ? t.history.yesterday
-                : d;
-          return (
-            <Pressable
-              key={d}
-              onPress={() => setSelectedDate(d)}
-              style={[
-                styles.dateChip,
-                {
-                  backgroundColor: active
-                    ? theme.colors.primaryAccent
-                    : theme.colors.surface,
-                  borderColor: active
-                    ? theme.colors.primaryAccent
-                    : theme.colors.border,
-                  borderRadius: theme.radii.pill,
-                },
-              ]}
-            >
-              <Text
-                style={[
-                  styles.dateText,
-                  {
-                    color: active ? '#121016' : theme.colors.primaryText,
-                    fontFamily: fontForLang(language, 'semibold'),
-                  },
-                ]}
-              >
-                {label}
-              </Text>
-            </Pressable>
-          );
-        })}
-      </ScrollView>
-
-      {/* Type Filter Row (All / Trips / Stays) */}
-      <View
-        style={{
-          flexDirection: isRtl ? 'row-reverse' : 'row',
-          gap: 8,
-          paddingHorizontal: 16,
-          marginBottom: 8,
-        }}
-      >
+      {/* Filters Row */}
+      <View style={[styles.filterRow, isFa && { flexDirection: 'row-reverse' }]}>
         {(
           [
             { key: 'all', label: t.history.allFilter },
@@ -182,190 +304,97 @@ export default function HistoryScreen() {
               key={f.key}
               onPress={() => setKindFilter(f.key)}
               style={[
-                styles.dateChip,
+                styles.chip,
                 {
-                  backgroundColor: active
-                    ? theme.colors.secondaryAccent
-                    : theme.colors.surface,
-                  borderColor: active
-                    ? theme.colors.secondaryAccent
-                    : theme.colors.border,
-                  borderRadius: theme.radii.pill,
+                  backgroundColor: active ? theme.colors.primaryAccent : theme.colors.surface,
+                  borderColor: active ? theme.colors.primaryAccent : theme.colors.border,
                 },
               ]}
             >
               <Text
-                style={[
-                  styles.dateText,
-                  {
-                    color: active ? '#121016' : theme.colors.secondaryText,
-                    fontFamily: fontForLang(language, 'semibold'),
-                  },
-                ]}
+                style={{
+                  color: active ? '#13111C' : theme.colors.secondaryText,
+                  fontSize: 12,
+                  fontWeight: '700',
+                }}
               >
                 {f.label}
               </Text>
             </Pressable>
           );
         })}
-      </View>
-
-      <ScrollView
-        contentContainerStyle={styles.scrollContent}
-        showsVerticalScrollIndicator={false}
-      >
-        {/* Daily Summary */}
-        <SurfaceCard elevated>
-          <View style={styles.summaryRow}>
-            <View style={styles.summaryMetric}>
-              <Route size={16} color={theme.colors.primaryAccent} />
-              <Text style={[styles.metricVal, { color: theme.colors.primaryText }]}>
-                {summary.totalKm} {language === 'fa' ? 'کیلومتر' : 'km'}
-              </Text>
-              <Text style={[styles.metricLbl, { color: theme.colors.secondaryText }]}>
-                {t.history.distance}
-              </Text>
-            </View>
-            <View style={styles.summaryMetric}>
-              <Clock size={16} color={theme.colors.secondaryAccent} />
-              <Text style={[styles.metricVal, { color: theme.colors.primaryText }]}>
-                {formatDurationMinutes(summary.totalTravelMin, language)}
-              </Text>
-              <Text style={[styles.metricLbl, { color: theme.colors.secondaryText }]}>
-                {t.history.travelTime}
-              </Text>
-            </View>
-            <View style={styles.summaryMetric}>
-              <MapPin size={16} color={theme.colors.primaryAccent} />
-              <Text style={[styles.metricVal, { color: theme.colors.primaryText }]}>
-                {summary.placesCount}
-              </Text>
-              <Text style={[styles.metricLbl, { color: theme.colors.secondaryText }]}>
-                {t.history.places}
-              </Text>
-            </View>
-          </View>
-        </SurfaceCard>
-
-        {/* Clean Timeline with matching illustrated status & place icons */}
-        {visibleEntries.map((entry) => {
-          const isTrip = entry.type === 'trip';
-          const statusKind: MovementStatusKind =
-            entry.transportMode === 'walking' ||
-            entry.transportMode === 'running' ||
-            entry.transportMode === 'cycling' ||
-            entry.transportMode === 'driving'
-              ? entry.transportMode
-              : 'driving';
+        {dateTabs.slice(0, 3).map((dt) => {
+          const active = selectedDateKey === dt.key;
           return (
             <Pressable
-              key={entry.id}
-              onPress={() => {
-                if (isTrip) {
-                  router.push(`/journey/${entry.id}`);
-                } else if (entry.coordinates) {
-                  setPreviewStay(entry);
-                }
-              }}
+              key={dt.key}
+              onPress={() => setSelectedDateKey(dt.key)}
+              style={[
+                styles.chip,
+                {
+                  backgroundColor: active ? theme.colors.secondaryAccentSubtle : theme.colors.surface,
+                  borderColor: active ? theme.colors.secondaryAccent : theme.colors.border,
+                },
+              ]}
             >
-              <SurfaceCard>
-                <Text
-                  style={[
-                    styles.timeRange,
-                    {
-                      color: theme.colors.primaryAccent,
-                      fontFamily: fontForLang(language, 'semibold'),
-                      textAlign: isRtl ? 'right' : 'left',
-                    },
-                  ]}
-                >
-                  {formatEntryTime(entry.startTime)} – {formatEntryTime(entry.endTime)}
-                </Text>
-
-                <View
-                  style={[
-                    styles.entryBody,
-                    { flexDirection: isRtl ? 'row-reverse' : 'row' },
-                  ]}
-                >
-                  <View style={styles.entryIconWrap}>
-                    {isTrip ? (
-                      <StatusIllustration status={statusKind} size={22} />
-                    ) : (
-                      <PlaceIllustration category="home" size={22} />
-                    )}
-                  </View>
-                  <View style={styles.entryTextCol}>
-                    <Text
-                      style={[
-                        styles.entryTitle,
-                        {
-                          color: theme.colors.primaryText,
-                          fontFamily: theme.typography.fontFamily.semibold,
-                        },
-                      ]}
-                    >
-                      {entry.title}
-                    </Text>
-                    <Text
-                      style={[
-                        styles.entrySub,
-                        { color: theme.colors.secondaryText },
-                      ]}
-                    >
-                      {entry.subtitle}
-                    </Text>
-                    {entry.hasMissingDataGap ? (
-                      <Text
-                        style={[
-                          styles.gapNote,
-                          { color: theme.colors.warning },
-                        ]}
-                      >
-                        Missing-data gap detected during tunnel transit
-                      </Text>
-                    ) : null}
-                  </View>
-
-                  {isTrip ? (
-                    <View
-                      style={[
-                        styles.replayBadge,
-                        {
-                          backgroundColor: theme.colors.accentSubtle,
-                          borderRadius: theme.radii.pill,
-                        },
-                      ]}
-                    >
-                      <Play size={12} color={theme.colors.primaryAccent} />
-                      <Text
-                        style={[
-                          styles.replayText,
-                          { color: theme.colors.primaryAccent },
-                        ]}
-                      >
-                        {t.history.replay}
-                      </Text>
-                      <ChevronRight
-                        size={13}
-                        color={theme.colors.primaryAccent}
-                      />
-                    </View>
-                  ) : null}
-                </View>
-              </SurfaceCard>
+              <Text
+                style={{
+                  color: active ? theme.colors.secondaryAccent : theme.colors.muted,
+                  fontSize: 11.5,
+                  fontWeight: '600',
+                }}
+              >
+                {dt.label}
+              </Text>
             </Pressable>
           );
         })}
-      </ScrollView>
+      </View>
 
-      <Modal
-        visible={Boolean(previewStay?.coordinates)}
-        animationType="slide"
-        onRequestClose={() => setPreviewStay(null)}
-      >
-        <View style={{ flex: 1, backgroundColor: theme.colors.background }}>
-          {previewStay?.coordinates ? (
+      {visibleEntries.length === 0 ? (
+        <View style={styles.emptyWrap}>
+          <View
+            style={[
+              styles.emptyCard,
+              { backgroundColor: theme.colors.surface, borderColor: theme.colors.border },
+            ]}
+          >
+            <Route size={28} color={theme.colors.primaryAccent} />
+            <Text
+              style={{
+                color: theme.colors.primaryText,
+                fontSize: 16,
+                fontFamily: fontForLang(language, 'bold'),
+              }}
+            >
+              {isFa ? 'هنوز مسیری ثبت نشده' : 'No journeys recorded yet'}
+            </Text>
+            <Text
+              style={{
+                color: theme.colors.secondaryText,
+                fontSize: 13,
+                textAlign: 'center',
+                lineHeight: 20,
+              }}
+            >
+              {isFa
+                ? 'پس از ثبت حرکت همسفر، مسیرها به صورت کارت‌های قابل ورق زدن همراه با کمان سه‌بعدی نمایش داده می‌شوند.'
+                : `Once ${partner.name || 'your partner'} moves between places, swipeable route cards and elevated arcs will appear here.`}
+            </Text>
+          </View>
+        </View>
+      ) : (
+        <>
+          {/* Hero Map with Elevated Air Arc + Ground Shadow */}
+          <View
+            style={[
+              styles.mapCard,
+              {
+                borderColor: theme.colors.border,
+                backgroundColor: theme.colors.surface,
+              },
+            ]}
+          >
             <Map
               style={StyleSheet.absoluteFill}
               mapStyle={mapStyleUrl}
@@ -373,79 +402,320 @@ export default function HistoryScreen() {
               attribution={false}
             >
               <Camera
-                initialViewState={{
-                  center: [
-                    previewStay.coordinates.longitude,
-                    previewStay.coordinates.latitude,
-                  ],
-                  zoom: 16,
+                ref={cameraRef}
+                initialViewState={
+                  activeEntry?.coordinates
+                    ? {
+                        center: [
+                          activeEntry.coordinates.longitude,
+                          activeEntry.coordinates.latitude,
+                        ],
+                        zoom: 14,
+                      }
+                    : arcData
+                      ? {
+                          center: [arcData.origin.longitude, arcData.origin.latitude],
+                          zoom: 13,
+                        }
+                      : { center: [0, 20], zoom: 1.5 }
+                }
+              />
+
+              {/* Ground Shadow Line directly beneath the elevated arc */}
+              {shadowArcGeoJson ? (
+                <GeoJSONSource id="hist-shadow-arc" data={shadowArcGeoJson}>
+                  <Layer
+                    id="hist-shadow-blur"
+                    type="line"
+                    paint={{
+                      'line-color': '#000000',
+                      'line-opacity': 0.36,
+                      'line-width': 10,
+                      'line-blur': 4,
+                    }}
+                  />
+                  <Layer
+                    id="hist-shadow-core"
+                    type="line"
+                    paint={{
+                      'line-color': '#000000',
+                      'line-opacity': 0.25,
+                      'line-width': 4,
+                      'line-dasharray': [2, 2],
+                    }}
+                  />
+                </GeoJSONSource>
+              ) : null}
+
+              {/* Subtle actual street route trail */}
+              {groundTrailGeoJson ? (
+                <GeoJSONSource id="hist-ground-trail" data={groundTrailGeoJson}>
+                  <Layer
+                    id="hist-ground-trail-line"
+                    type="line"
+                    paint={{
+                      'line-color': theme.colors.secondaryAccent,
+                      'line-opacity': 0.45,
+                      'line-width': 3,
+                    }}
+                  />
+                </GeoJSONSource>
+              ) : null}
+
+              {/* Elevated Glowing Air Arc showing A -> B clearly */}
+              {airArcGeoJson ? (
+                <GeoJSONSource id="hist-air-arc" data={airArcGeoJson}>
+                  <Layer
+                    id="hist-air-glow"
+                    type="line"
+                    paint={{
+                      'line-color': theme.colors.primaryAccent,
+                      'line-opacity': 0.32,
+                      'line-width': 11,
+                      'line-blur': 4,
+                    }}
+                  />
+                  <Layer
+                    id="hist-air-core"
+                    type="line"
+                    paint={{
+                      'line-color': theme.colors.primaryAccent,
+                      'line-opacity': 1,
+                      'line-width': 3.5,
+                    }}
+                  />
+                </GeoJSONSource>
+              ) : null}
+
+              {/* Origin & Destination Markers */}
+              {arcData ? (
+                <>
+                  <Marker
+                    id="hist-origin"
+                    lngLat={[arcData.origin.longitude, arcData.origin.latitude]}
+                  >
+                    <View
+                      style={[
+                        styles.originDot,
+                        { backgroundColor: theme.colors.secondaryAccent },
+                      ]}
+                    />
+                  </Marker>
+                  <Marker
+                    id="hist-dest"
+                    lngLat={[arcData.destination.longitude, arcData.destination.latitude]}
+                  >
+                    <View
+                      style={[
+                        styles.destDot,
+                        { backgroundColor: theme.colors.primaryAccent },
+                      ]}
+                    />
+                  </Marker>
+                </>
+              ) : activeEntry?.coordinates ? (
+                <Marker
+                  id="hist-stay-pin"
+                  lngLat={[
+                    activeEntry.coordinates.longitude,
+                    activeEntry.coordinates.latitude,
+                  ]}
+                >
+                  <View
+                    style={[
+                      styles.destDot,
+                      { backgroundColor: theme.colors.champagne },
+                    ]}
+                  />
+                </Marker>
+              ) : null}
+
+              {/* Animated Replay Traveler Dot (Air) + Shadow Dot (Ground) */}
+              {replayGroundPos ? (
+                <Marker
+                  id="hist-replay-shadow"
+                  lngLat={[replayGroundPos.longitude, replayGroundPos.latitude]}
+                >
+                  <View style={styles.replayShadowDot} />
+                </Marker>
+              ) : null}
+              {replayAirPos ? (
+                <Marker
+                  id="hist-replay-air"
+                  lngLat={[replayAirPos.longitude, replayAirPos.latitude]}
+                >
+                  <View
+                    style={[
+                      styles.replayAirOrb,
+                      {
+                        backgroundColor: theme.colors.champagne,
+                        borderColor: '#FFFFFF',
+                      },
+                    ]}
+                  />
+                </Marker>
+              ) : null}
+            </Map>
+
+            {/* Floating Inline Replay Bar for Trips */}
+            {arcData ? (
+              <View style={[styles.replayBar, { backgroundColor: 'rgba(19, 17, 28, 0.88)', borderColor: 'rgba(255,255,255,0.12)' }]}>
+                <SnappyPressable
+                  onPress={togglePlay}
+                  style={[styles.playBtn, { backgroundColor: theme.colors.primaryAccent }]}
+                >
+                  {playing ? (
+                    <Pause size={15} color="#13111C" />
+                  ) : (
+                    <Play size={15} color="#13111C" />
+                  )}
+                </SnappyPressable>
+                <View style={styles.progressTrack}>
+                  <View
+                    style={[
+                      styles.progressFill,
+                      {
+                        width: `${Math.round(replayProgress * 100)}%`,
+                        backgroundColor: theme.colors.primaryAccent,
+                      },
+                    ]}
+                  />
+                </View>
+                <Pressable onPress={cycleSpeed} style={styles.speedPill}>
+                  <Text style={{ color: '#F6F2F4', fontSize: 11, fontWeight: '700' }}>
+                    {replaySpeed}×
+                  </Text>
+                </Pressable>
+              </View>
+            ) : null}
+          </View>
+
+          {/* Horizontal Swipeable Journey / Stay Cards */}
+          <FlatList
+            data={visibleEntries}
+            horizontal
+            showsHorizontalScrollIndicator={false}
+            keyExtractor={(item) => item.id}
+            snapToInterval={SNAP_INTERVAL}
+            decelerationRate="fast"
+            contentContainerStyle={{ paddingHorizontal: 16, gap: CARD_GAP }}
+            onMomentumScrollEnd={handleMomentumEnd}
+            style={{ flexGrow: 0, marginTop: 12 }}
+            renderItem={({ item, index }) => {
+              const active = index === activeIndex;
+              const isTrip = item.type === 'trip';
+              return (
+                <SnappyPressable
+                  onPress={() => {
+                    setActiveIndex(index);
+                    if (isTrip) router.push(`/journey/${item.id}`);
+                  }}
+                  style={[
+                    styles.swipeCard,
+                    {
+                      width: CARD_WIDTH,
+                      backgroundColor: theme.colors.surface,
+                      borderColor: active ? theme.colors.primaryAccent : theme.colors.border,
+                    },
+                  ]}
+                >
+                  <View style={[styles.cardTop, isFa && { flexDirection: 'row-reverse' }]}>
+                    <View
+                      style={[
+                        styles.cardBadge,
+                        {
+                          backgroundColor: isTrip
+                            ? theme.colors.accentSubtle
+                            : theme.colors.secondaryAccentSubtle,
+                        },
+                      ]}
+                    >
+                      {isTrip ? (
+                        <Route size={15} color={theme.colors.primaryAccent} />
+                      ) : (
+                        <PlaceIllustration category="custom" size={18} />
+                      )}
+                    </View>
+                    <View style={{ flex: 1 }}>
+                      <Text
+                        numberOfLines={1}
+                        style={{
+                          color: theme.colors.primaryText,
+                          fontSize: 15,
+                          fontFamily: fontForLang(language, 'bold'),
+                          textAlign: isFa ? 'right' : 'left',
+                        }}
+                      >
+                        {item.title}
+                      </Text>
+                      <Text
+                        style={{
+                          color: theme.colors.secondaryText,
+                          fontSize: 12,
+                          textAlign: isFa ? 'right' : 'left',
+                        }}
+                      >
+                        {formatHm(item.startTime)} → {formatHm(item.endTime)} •{' '}
+                        {formatDurationMinutes(item.durationMinutes, language)}
+                      </Text>
+                    </View>
+                    {isTrip && <ArrowRight size={16} color={theme.colors.primaryAccent} />}
+                  </View>
+
+                  <View style={[styles.cardMetrics, isFa && { flexDirection: 'row-reverse' }]}>
+                    {isTrip ? (
+                      <>
+                        <View style={[styles.metricPill, { backgroundColor: theme.colors.elevatedSurface }]}>
+                          <MapPin size={12} color={theme.colors.secondaryAccent} />
+                          <Text style={{ color: theme.colors.primaryText, fontSize: 11.5, fontWeight: '600' }}>
+                            {(item.distanceKm ?? 0).toFixed(1)} km
+                          </Text>
+                        </View>
+                        <View style={[styles.metricPill, { backgroundColor: theme.colors.elevatedSurface }]}>
+                          <Clock size={12} color={theme.colors.champagne} />
+                          <Text style={{ color: theme.colors.primaryText, fontSize: 11.5, fontWeight: '600' }}>
+                            {formatDurationMinutes(item.durationMinutes, language)}
+                          </Text>
+                        </View>
+                        <View style={[styles.metricPill, { backgroundColor: theme.colors.elevatedSurface }]}>
+                          <Text style={{ color: theme.colors.primaryAccent, fontSize: 11.5, fontWeight: '700' }}>
+                            {translateMovementStatus(item.transportMode ?? 'unknown', language)}
+                          </Text>
+                        </View>
+                      </>
+                    ) : (
+                      <View style={[styles.metricPill, { backgroundColor: theme.colors.elevatedSurface }]}>
+                        <Clock size={12} color={theme.colors.secondaryAccent} />
+                        <Text style={{ color: theme.colors.primaryText, fontSize: 11.5, fontWeight: '600' }}>
+                          {isFa
+                            ? `توقف به مدت ${formatDurationMinutes(item.durationMinutes, language)}`
+                            : `Stayed ${formatDurationMinutes(item.durationMinutes, language)}`}
+                        </Text>
+                      </View>
+                    )}
+                  </View>
+                </SnappyPressable>
+              );
+            }}
+          />
+
+          {/* Subtle Pagination Dots */}
+          <View style={styles.dotsRow}>
+            {visibleEntries.slice(0, 12).map((e, idx) => (
+              <View
+                key={e.id}
+                style={{
+                  width: idx === activeIndex ? 18 : 6,
+                  height: 6,
+                  borderRadius: 3,
+                  backgroundColor:
+                    idx === activeIndex ? theme.colors.primaryAccent : theme.colors.border,
                 }}
               />
-              <Marker
-                id="stay-preview-pin"
-                anchor="center"
-                lngLat={[
-                  previewStay.coordinates.longitude,
-                  previewStay.coordinates.latitude,
-                ]}
-              >
-                <View
-                  style={{
-                    width: 18,
-                    height: 18,
-                    borderRadius: 9,
-                    backgroundColor: theme.colors.primaryAccent,
-                    borderWidth: 3,
-                    borderColor: '#FFFFFF',
-                  }}
-                />
-              </Marker>
-            </Map>
-          ) : null}
-          <View
-            style={{
-              position: 'absolute',
-              top: insets.top + 12,
-              left: 16,
-              right: 16,
-              padding: 14,
-              borderRadius: 16,
-              backgroundColor: theme.colors.surface,
-              borderWidth: 1,
-              borderColor: theme.colors.border,
-              flexDirection: 'row',
-              alignItems: 'center',
-              gap: 10,
-            }}
-          >
-            <MapPin size={18} color={theme.colors.primaryAccent} />
-            <View style={{ flex: 1 }}>
-              <Text
-                style={{
-                  color: theme.colors.primaryText,
-                  fontSize: 15,
-                  fontWeight: '700',
-                  fontFamily: fontForLang(language, 'bold'),
-                }}
-              >
-                {previewStay?.title}
-              </Text>
-              <Text
-                style={{
-                  color: theme.colors.secondaryText,
-                  fontSize: 12,
-                  fontFamily: fontForLang(language, 'regular'),
-                }}
-              >
-                {previewStay?.subtitle}
-              </Text>
-            </View>
-            <Pressable onPress={() => setPreviewStay(null)} hitSlop={8}>
-              <X size={18} color={theme.colors.primaryText} />
-            </Pressable>
+            ))}
           </View>
-        </View>
-      </Modal>
+        </>
+      )}
     </View>
   );
 }
@@ -455,43 +725,148 @@ const styles = StyleSheet.create({
   header: {
     flexDirection: 'row',
     alignItems: 'center',
-    justifyContent: 'space-between',
+    gap: 10,
     paddingHorizontal: 16,
     paddingBottom: 10,
   },
-  title: { fontSize: 22, lineHeight: 28 },
-  subtitle: { fontSize: 13, lineHeight: 18 },
-  dateScroll: { flexGrow: 0, flexShrink: 0, marginBottom: 8 },
-  dateRow: { paddingHorizontal: 16, gap: 8, alignItems: 'center', paddingVertical: 2 },
-  dateChip: {
-    paddingHorizontal: 14,
-    paddingVertical: 8,
-    minHeight: 36,
-    justifyContent: 'center',
+  title: { fontSize: 23, lineHeight: 29 },
+  counterPill: {
+    paddingHorizontal: 11,
+    paddingVertical: 5,
+    borderRadius: 999,
     borderWidth: 1,
   },
-  dateText: { fontSize: 13, lineHeight: 18 },
-  scrollContent: { padding: 16, gap: 12, paddingBottom: 110 },
-  summaryRow: {
+  filterRow: {
     flexDirection: 'row',
-    justifyContent: 'space-between',
+    flexWrap: 'wrap',
+    gap: 7,
+    paddingHorizontal: 16,
+    paddingBottom: 10,
   },
-  summaryMetric: { alignItems: 'center', flex: 1, gap: 4 },
-  metricVal: { fontSize: 16, fontWeight: '700' },
-  metricLbl: { fontSize: 12 },
-  timeRange: { fontSize: 13, marginBottom: 8 },
-  entryBody: { flexDirection: 'row', alignItems: 'center', gap: 10 },
-  entryIconWrap: { width: 28, alignItems: 'center' },
-  entryTextCol: { flex: 1, gap: 2 },
-  entryTitle: { fontSize: 15 },
-  entrySub: { fontSize: 13 },
-  gapNote: { fontSize: 11, marginTop: 2 },
-  replayBadge: {
+  chip: {
+    paddingHorizontal: 12,
+    paddingVertical: 6,
+    borderRadius: 999,
+    borderWidth: 1,
+  },
+  emptyWrap: { flex: 1, padding: 16, justifyContent: 'center' },
+  emptyCard: {
+    alignItems: 'center',
+    paddingVertical: 34,
+    paddingHorizontal: 24,
+    borderRadius: 22,
+    borderWidth: 1,
+    gap: 10,
+  },
+  mapCard: {
+    flex: 1,
+    marginHorizontal: 16,
+    borderRadius: 22,
+    overflow: 'hidden',
+    borderWidth: 1,
+    position: 'relative',
+  },
+  originDot: {
+    width: 14,
+    height: 14,
+    borderRadius: 7,
+    borderWidth: 2.5,
+    borderColor: '#FFFFFF',
+  },
+  destDot: {
+    width: 16,
+    height: 16,
+    borderRadius: 8,
+    borderWidth: 2.5,
+    borderColor: '#FFFFFF',
+  },
+  replayShadowDot: {
+    width: 14,
+    height: 8,
+    borderRadius: 7,
+    backgroundColor: 'rgba(0, 0, 0, 0.45)',
+  },
+  replayAirOrb: {
+    width: 16,
+    height: 16,
+    borderRadius: 8,
+    borderWidth: 2.5,
+    elevation: 6,
+  },
+  replayBar: {
+    position: 'absolute',
+    left: 12,
+    right: 12,
+    bottom: 12,
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 4,
+    gap: 10,
     paddingHorizontal: 10,
-    paddingVertical: 6,
+    paddingVertical: 8,
+    borderRadius: 999,
+    borderWidth: 1,
   },
-  replayText: { fontSize: 12, fontWeight: '600' },
+  playBtn: {
+    width: 32,
+    height: 32,
+    borderRadius: 16,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  progressTrack: {
+    flex: 1,
+    height: 5,
+    borderRadius: 3,
+    backgroundColor: 'rgba(255,255,255,0.18)',
+    overflow: 'hidden',
+  },
+  progressFill: {
+    height: '100%',
+    borderRadius: 3,
+  },
+  speedPill: {
+    paddingHorizontal: 9,
+    paddingVertical: 4,
+    borderRadius: 999,
+    backgroundColor: 'rgba(255,255,255,0.14)',
+  },
+  swipeCard: {
+    borderRadius: 20,
+    borderWidth: 1.5,
+    padding: 14,
+    gap: 10,
+  },
+  cardTop: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+  },
+  cardBadge: {
+    width: 38,
+    height: 38,
+    borderRadius: 13,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  cardMetrics: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 6,
+  },
+  metricPill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    paddingHorizontal: 9,
+    paddingVertical: 4,
+    borderRadius: 999,
+  },
+  dotsRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 5,
+    paddingTop: 10,
+    paddingBottom: 14,
+  },
 });

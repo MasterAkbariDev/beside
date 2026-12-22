@@ -34,6 +34,7 @@ import { useTheme } from '../../theme/ThemeProvider';
 import { useAppStore } from '../../stores/useAppStore';
 import {
   formatCompactTime,
+  formatDurationMinutes,
   formatTrackingStatus,
 } from '../../utils/format';
 import {
@@ -405,7 +406,7 @@ export function PartnerInfoSheet() {
                 },
               ]}
             >
-              Approx. {partner.etaMinutes} min ({partner.etaDistanceKm} km) to{' '}
+              Approx. {formatDurationMinutes(partner.etaMinutes, language)} ({partner.etaDistanceKm} km) to{' '}
               {partner.etaDestinationName}
             </Text>
           </View>

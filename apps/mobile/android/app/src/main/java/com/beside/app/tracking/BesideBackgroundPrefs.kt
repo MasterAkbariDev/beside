@@ -680,21 +680,178 @@ object BesideBackgroundPrefs {
     }
   }
 
+  fun resolveNetworkIconRes(context: Context, isOnline: Boolean, networkType: String): Int {
+    val norm = networkType.trim().lowercase(Locale.US)
+    val name = when {
+      !isOnline || norm == "offline" || norm == "none" -> "ic_notif_offline"
+      norm.contains("wifi") || norm.contains("wi-fi") -> "ic_notif_wifi"
+      norm.isNotEmpty() -> "ic_notif_cellular"
+      else -> "ic_notif_wifi"
+    }
+    val id = context.resources.getIdentifier(name, "drawable", context.packageName)
+    return if (id != 0) id else if (isOnline) android.R.drawable.presence_online else android.R.drawable.presence_offline
+  }
+
+  fun buildPersistentPartnerNotification(
+    context: Context,
+    title: String,
+    statusText: String,
+    batteryText: String,
+    netText: String,
+    timeText: String,
+    isCharging: Boolean,
+    isOnline: Boolean,
+    networkType: String = "",
+    channelId: String = PERSISTENT_CHANNEL_ID
+  ): android.app.Notification {
+    val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+      if (manager.getNotificationChannel(channelId) == null) {
+        val channel = NotificationChannel(
+          channelId,
+          "Partner Live Status",
+          NotificationManager.IMPORTANCE_LOW
+        ).apply {
+          description = "Live quick-check status for your partner"
+          setShowBadge(false)
+        }
+        manager.createNotificationChannel(channel)
+      }
+    }
+
+    val launchIntent = context.packageManager.getLaunchIntentForPackage(context.packageName)
+    val pendingLaunch = if (launchIntent != null) {
+      PendingIntent.getActivity(
+        context,
+        101,
+        launchIntent,
+        PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+      )
+    } else null
+
+    val restoreIntent = Intent(context, BesideNotificationDismissReceiver::class.java).apply {
+      action = BesideNotificationDismissReceiver.ACTION_RESTORE_PARTNER_BANNER
+    }
+    val pendingRestore = PendingIntent.getBroadcast(
+      context,
+      107,
+      restoreIntent,
+      PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+    )
+
+    val statIcon = context.resources.getIdentifier("ic_stat_beside", "drawable", context.packageName)
+    val placeIcon = context.resources.getIdentifier("ic_place_pin", "drawable", context.packageName)
+    val batIconRes = context.resources.getIdentifier(
+      if (isCharging) "ic_notif_charging" else "ic_notif_battery",
+      "drawable",
+      context.packageName
+    )
+    val netIconRes = resolveNetworkIconRes(context, isOnline, networkType)
+    val iconRes =
+      if (statIcon != 0) statIcon
+      else if (context.applicationInfo.icon != 0) context.applicationInfo.icon
+      else android.R.drawable.ic_dialog_map
+
+    val pkg = context.packageName
+    val compactLayoutId = context.resources.getIdentifier("notification_partner_status_compact", "layout", pkg)
+    val expandedLayoutId = context.resources.getIdentifier("notification_partner_status", "layout", pkg)
+
+    val builder = NotificationCompat.Builder(context, channelId)
+      .setContentTitle(title)
+      .setContentText("$statusText • $batteryText • $netText")
+      .setSmallIcon(iconRes)
+      .setColor(0xFFF08A9D.toInt())
+      .setOngoing(true)
+      .setAutoCancel(false)
+      .setShowWhen(false)
+      .setOnlyAlertOnce(true)
+      .setCategory(NotificationCompat.CATEGORY_SERVICE)
+      .setPriority(NotificationCompat.PRIORITY_LOW)
+      .setDeleteIntent(pendingRestore)
+      .apply {
+        if (pendingLaunch != null) setContentIntent(pendingLaunch)
+      }
+
+    if (compactLayoutId != 0) {
+      val rv = RemoteViews(pkg, compactLayoutId)
+      val idT = context.resources.getIdentifier("notif_c_title", "id", pkg)
+      val idTm = context.resources.getIdentifier("notif_c_time", "id", pkg)
+      val idS = context.resources.getIdentifier("notif_c_status", "id", pkg)
+      val idBT = context.resources.getIdentifier("notif_c_bat_text", "id", pkg)
+      val idBI = context.resources.getIdentifier("notif_c_bat_icon", "id", pkg)
+      val idNT = context.resources.getIdentifier("notif_c_net_text", "id", pkg)
+      val idNI = context.resources.getIdentifier("notif_c_net_icon", "id", pkg)
+
+      if (idT != 0) rv.setTextViewText(idT, title)
+      if (idTm != 0) rv.setTextViewText(idTm, timeText)
+      if (idS != 0) rv.setTextViewText(idS, statusText)
+      if (idBT != 0) rv.setTextViewText(idBT, batteryText)
+      if (idNT != 0) rv.setTextViewText(idNT, netText)
+      if (idBI != 0 && batIconRes != 0) rv.setImageViewResource(idBI, batIconRes)
+      if (idNI != 0) rv.setImageViewResource(idNI, netIconRes)
+      builder.setCustomContentView(rv)
+    }
+
+    if (expandedLayoutId != 0) {
+      val remoteViews = RemoteViews(pkg, expandedLayoutId)
+      val idTitle = context.resources.getIdentifier("notif_partner_title", "id", pkg)
+      val idTime = context.resources.getIdentifier("notif_partner_time", "id", pkg)
+      val idBatText = context.resources.getIdentifier("notif_battery_text", "id", pkg)
+      val idNetText = context.resources.getIdentifier("notif_net_text", "id", pkg)
+      val idStatusText = context.resources.getIdentifier("notif_status_text", "id", pkg)
+      val idBatIcon = context.resources.getIdentifier("notif_battery_icon", "id", pkg)
+      val idNetIcon = context.resources.getIdentifier("notif_net_icon", "id", pkg)
+      val idStatusIcon = context.resources.getIdentifier("notif_status_icon", "id", pkg)
+
+      if (idTitle != 0) remoteViews.setTextViewText(idTitle, title)
+      if (idTime != 0) remoteViews.setTextViewText(idTime, timeText)
+      if (idBatText != 0) remoteViews.setTextViewText(idBatText, batteryText)
+      if (idNetText != 0) remoteViews.setTextViewText(idNetText, netText)
+      if (idStatusText != 0) remoteViews.setTextViewText(idStatusText, statusText)
+      if (idBatIcon != 0 && batIconRes != 0) remoteViews.setImageViewResource(idBatIcon, batIconRes)
+      if (idNetIcon != 0) remoteViews.setImageViewResource(idNetIcon, netIconRes)
+      if (idStatusIcon != 0 && placeIcon != 0) remoteViews.setImageViewResource(idStatusIcon, placeIcon)
+      builder.setCustomBigContentView(remoteViews)
+    }
+
+    if (compactLayoutId != 0 || expandedLayoutId != 0) {
+      builder.setStyle(NotificationCompat.DecoratedCustomViewStyle())
+    }
+
+    return builder.build().apply {
+      this.flags = this.flags or android.app.Notification.FLAG_NO_CLEAR or android.app.Notification.FLAG_ONGOING_EVENT
+    }
+  }
+
+  fun buildLastOrDefaultPartnerNotification(context: Context): android.app.Notification {
+    val s = readState(context)
+    val isFa = getLanguage(context) == "fa"
+    val title = s.optString("last_banner_title", "").ifBlank {
+      if (isFa) "کنارت" else "Beside"
+    }
+    val statusText = s.optString("last_banner_status", "").ifBlank {
+      if (isFa) "در حال به‌روزرسانی وضعیت..." else "Updating live status…"
+    }
+    return buildPersistentPartnerNotification(
+      context = context,
+      title = title,
+      statusText = statusText,
+      batteryText = s.optString("last_banner_battery", "—"),
+      netText = s.optString("last_banner_net", "—"),
+      timeText = s.optString("last_banner_time", "—"),
+      isCharging = s.optBoolean("last_banner_charging", false),
+      isOnline = s.optBoolean("last_banner_online", false),
+      networkType = s.optString("last_banner_network_type", ""),
+      channelId = BesideLocationService.CHANNEL_ID
+    )
+  }
+
   fun restoreLastPersistentPartnerBanner(context: Context) {
     try {
-      val s = readState(context)
-      val title = s.optString("last_banner_title", "")
-      if (title.isBlank()) return
-      showPersistentPartnerBanner(
-        context = context,
-        title = title,
-        statusText = s.optString("last_banner_status", ""),
-        batteryText = s.optString("last_banner_battery", "—"),
-        netText = s.optString("last_banner_net", "—"),
-        timeText = s.optString("last_banner_time", "—"),
-        isCharging = s.optBoolean("last_banner_charging", false),
-        isOnline = s.optBoolean("last_banner_online", false),
-      )
+      val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+      manager.cancel(PERSISTENT_NOTIF_ID)
+      val notif = buildLastOrDefaultPartnerNotification(context)
+      manager.notify(BesideLocationService.NOTIFICATION_ID, notif)
     } catch (_: Exception) {
       // Best-effort restore
     }
@@ -708,7 +865,8 @@ object BesideBackgroundPrefs {
     netText: String,
     timeText: String,
     isCharging: Boolean,
-    isOnline: Boolean
+    isOnline: Boolean,
+    networkType: String = ""
   ) {
     try {
       updateState(context) { s ->
@@ -719,127 +877,24 @@ object BesideBackgroundPrefs {
         s.put("last_banner_time", timeText)
         s.put("last_banner_charging", isCharging)
         s.put("last_banner_online", isOnline)
+        s.put("last_banner_network_type", networkType)
       }
       val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-        if (manager.getNotificationChannel(PERSISTENT_CHANNEL_ID) == null) {
-          val channel = NotificationChannel(
-            PERSISTENT_CHANNEL_ID,
-            "Partner Live Status",
-            NotificationManager.IMPORTANCE_LOW
-          ).apply {
-            description = "Persistent quick-check status for your partner"
-            setShowBadge(false)
-          }
-          manager.createNotificationChannel(channel)
-        }
-      }
-
-      val launchIntent = context.packageManager.getLaunchIntentForPackage(context.packageName)
-      val pendingLaunch = if (launchIntent != null) {
-        PendingIntent.getActivity(
-          context,
-          101,
-          launchIntent,
-          PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-        )
-      } else null
-
-      val restoreIntent = Intent(context, BesideNotificationDismissReceiver::class.java).apply {
-        action = BesideNotificationDismissReceiver.ACTION_RESTORE_PARTNER_BANNER
-      }
-      val pendingRestore = PendingIntent.getBroadcast(
-        context,
-        107,
-        restoreIntent,
-        PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+      // Always use the single foreground service notification ID so no duplicate "Live Connection" banner appears.
+      manager.cancel(PERSISTENT_NOTIF_ID)
+      val built = buildPersistentPartnerNotification(
+        context = context,
+        title = title,
+        statusText = statusText,
+        batteryText = batteryText,
+        netText = netText,
+        timeText = timeText,
+        isCharging = isCharging,
+        isOnline = isOnline,
+        networkType = networkType,
+        channelId = BesideLocationService.CHANNEL_ID
       )
-
-      val statIcon = context.resources.getIdentifier("ic_stat_beside", "drawable", context.packageName)
-      val placeIcon = context.resources.getIdentifier("ic_place_pin", "drawable", context.packageName)
-      val batIconRes = context.resources.getIdentifier(
-        if (isCharging) "ic_notif_charging" else "ic_notif_battery",
-        "drawable",
-        context.packageName
-      )
-      val netIconRes = context.resources.getIdentifier(
-        if (isOnline) "ic_notif_wifi" else "ic_notif_offline",
-        "drawable",
-        context.packageName
-      )
-      val iconRes =
-        if (statIcon != 0) statIcon
-        else if (context.applicationInfo.icon != 0) context.applicationInfo.icon
-        else android.R.drawable.ic_dialog_map
-
-      val layoutId = context.resources.getIdentifier(
-        "notification_partner_status",
-        "layout",
-        context.packageName
-      )
-      val builder = NotificationCompat.Builder(context, PERSISTENT_CHANNEL_ID)
-        .setContentTitle(title)
-        .setContentText("$statusText • $batteryText • $netText")
-        .setSmallIcon(iconRes)
-        .setColor(0xFFF08A9D.toInt())
-        .setOngoing(true)
-        .setAutoCancel(false)
-        .setShowWhen(false)
-        .setOnlyAlertOnce(true)
-        .setCategory(NotificationCompat.CATEGORY_STATUS)
-        .setPriority(NotificationCompat.PRIORITY_LOW)
-        .setDeleteIntent(pendingRestore)
-        .apply {
-          if (pendingLaunch != null) setContentIntent(pendingLaunch)
-        }
-
-      if (layoutId != 0) {
-        val remoteViews = RemoteViews(context.packageName, layoutId)
-        val pkg = context.packageName
-        val idTitle = context.resources.getIdentifier("notif_partner_title", "id", pkg)
-        val idTime = context.resources.getIdentifier("notif_partner_time", "id", pkg)
-        val idBatText = context.resources.getIdentifier("notif_battery_text", "id", pkg)
-        val idNetText = context.resources.getIdentifier("notif_net_text", "id", pkg)
-        val idStatusText = context.resources.getIdentifier("notif_status_text", "id", pkg)
-        val idBatIcon = context.resources.getIdentifier("notif_battery_icon", "id", pkg)
-        val idNetIcon = context.resources.getIdentifier("notif_net_icon", "id", pkg)
-        val idStatusIcon = context.resources.getIdentifier("notif_status_icon", "id", pkg)
-
-        if (idTitle != 0) remoteViews.setTextViewText(idTitle, title)
-        if (idTime != 0) remoteViews.setTextViewText(idTime, timeText)
-        if (idBatText != 0) remoteViews.setTextViewText(idBatText, batteryText)
-        if (idNetText != 0) remoteViews.setTextViewText(idNetText, netText)
-        if (idStatusText != 0) remoteViews.setTextViewText(idStatusText, statusText)
-        if (idBatIcon != 0) {
-          remoteViews.setImageViewResource(
-            idBatIcon,
-            if (batIconRes != 0) batIconRes
-            else if (isCharging) android.R.drawable.ic_lock_idle_charging
-            else android.R.drawable.ic_lock_idle_low_battery
-          )
-        }
-        if (idNetIcon != 0) {
-          remoteViews.setImageViewResource(
-            idNetIcon,
-            if (netIconRes != 0) netIconRes
-            else if (isOnline) android.R.drawable.presence_online
-            else android.R.drawable.presence_offline
-          )
-        }
-        if (idStatusIcon != 0 && placeIcon != 0) {
-          remoteViews.setImageViewResource(idStatusIcon, placeIcon)
-        }
-
-        builder
-          .setStyle(NotificationCompat.DecoratedCustomViewStyle())
-          .setCustomContentView(remoteViews)
-          .setCustomBigContentView(remoteViews)
-      }
-
-      val built = builder.build().apply {
-        this.flags = this.flags or android.app.Notification.FLAG_NO_CLEAR or android.app.Notification.FLAG_ONGOING_EVENT
-      }
-      manager.notify(PERSISTENT_NOTIF_ID, built)
+      manager.notify(BesideLocationService.NOTIFICATION_ID, built)
     } catch (_: Exception) {
       // Ignore notification errors
     }

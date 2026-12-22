@@ -507,6 +507,7 @@ class BesideTrackingModule(
     timeText: String,
     isCharging: Boolean,
     isOnline: Boolean,
+    networkType: String?,
     promise: Promise
   ) {
     BesideBackgroundPrefs.showPersistentPartnerBanner(
@@ -517,7 +518,8 @@ class BesideTrackingModule(
       netText = netText,
       timeText = timeText,
       isCharging = isCharging,
-      isOnline = isOnline
+      isOnline = isOnline,
+      networkType = networkType ?: ""
     )
     promise.resolve(true)
   }

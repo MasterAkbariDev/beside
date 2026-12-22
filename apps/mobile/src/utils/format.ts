@@ -67,15 +67,17 @@ export function formatDurationMinutes(
   minutes: number,
   lang: 'en' | 'fa' = 'en',
 ): string {
+  if (!Number.isFinite(minutes) || minutes < 0) return '—';
+  const rounded = Math.round(minutes);
   if (lang === 'fa') {
-    if (minutes < 60) return `${minutes} دقیقه`;
-    const h = Math.floor(minutes / 60);
-    const m = minutes % 60;
+    if (rounded < 60) return `${rounded} دقیقه`;
+    const h = Math.floor(rounded / 60);
+    const m = rounded % 60;
     return m > 0 ? `${h} ساعت و ${m} دقیقه` : `${h} ساعت`;
   }
-  if (minutes < 60) return `${minutes} min`;
-  const h = Math.floor(minutes / 60);
-  const m = minutes % 60;
+  if (rounded < 60) return `${rounded} min`;
+  const h = Math.floor(rounded / 60);
+  const m = rounded % 60;
   return m > 0 ? `${h}h ${m}m` : `${h}h`;
 }
 

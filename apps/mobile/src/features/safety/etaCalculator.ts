@@ -1,5 +1,6 @@
 import { Coordinates, LocationConfidence } from '../../types/domain';
 import { haversineDistanceMeters } from '../location-intelligence/quality';
+import { formatDurationMinutes } from '../../utils/format';
 
 export interface EtaInput {
   current: Coordinates;
@@ -59,6 +60,6 @@ export function calculateHonestEta(input: EtaInput): EtaResult {
     status: 'estimated',
     distanceKm,
     etaMinutes,
-    note: `Estimated ~${etaMinutes} min (${distanceKm} km remaining).`,
+    note: `Estimated ~${formatDurationMinutes(etaMinutes)} (${distanceKm} km remaining).`,
   };
 }

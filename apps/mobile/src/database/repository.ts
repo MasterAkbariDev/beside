@@ -9,6 +9,7 @@ import {
   TrackingProfile,
 } from '../types/domain';
 import { SqliteExecutor } from './migrations';
+import { formatDurationMinutes } from '../utils/format';
 
 interface PlaceRow {
   id: string;
@@ -573,7 +574,7 @@ export async function listTimelineForDate(
     id: v.id,
     type: 'stay',
     title: v.place_name,
-    subtitle: `Stationary • ${v.dwell_minutes} min`,
+    subtitle: `Still • ${formatDurationMinutes(v.dwell_minutes)}`,
     startTime: v.arrived_at,
     endTime: v.departed_at,
     durationMinutes: v.dwell_minutes,

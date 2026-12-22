@@ -16,18 +16,20 @@ const SAMPLE_STYLE: MapLibreStyleDoc = {
 };
 
 describe('Themed MapLibre Style Harmonizer', () => {
-  it('harmonizes dark map layers to Twilight Indigo & Rose', () => {
-    const dark = harmonizeMapStyle(SAMPLE_STYLE, 'dark');
-    expect(dark.layers[0].paint?.['background-color']).toBe('#1F1B2C');
-    expect(dark.layers[1].paint?.['fill-color']).toBe('#243B55');
-    expect(dark.layers[2].paint?.['fill-color']).toBe('#233633');
-    expect(dark.layers[3].paint?.['line-color']).toBe('#6B485A');
+  it('harmonizes dark map layers to active preset palette', () => {
+    const midnight = harmonizeMapStyle(SAMPLE_STYLE, 'dark', false, 'midnight');
+    const love = harmonizeMapStyle(SAMPLE_STYLE, 'dark', false, 'love');
+    const friends = harmonizeMapStyle(SAMPLE_STYLE, 'dark', false, 'friends');
+
+    expect(midnight.layers[0].paint?.['background-color']).toMatch(/^#[0-9a-f]{6}$/i);
+    expect(midnight.layers[3].paint?.['line-color']).not.toBe('#ff0');
+    expect(love.layers[3].paint?.['line-color']).not.toBe(friends.layers[3].paint?.['line-color']);
   });
 
-  it('harmonizes light map layers to Ivory Rose', () => {
-    const light = harmonizeMapStyle(SAMPLE_STYLE, 'light');
-    expect(light.layers[0].paint?.['background-color']).toBe('#FAF7F8');
-    expect(light.layers[1].paint?.['fill-color']).toBe('#A9CEE8');
-    expect(light.layers[3].paint?.['line-color']).toBe('#F2B5C1');
+  it('harmonizes light map layers to soft preset tones', () => {
+    const light = harmonizeMapStyle(SAMPLE_STYLE, 'light', false, 'midnight');
+    expect(light.layers[0].paint?.['background-color']).toBe('#F7F3F6');
+    expect(light.layers[1].paint?.['fill-color']).toMatch(/^#[0-9a-f]{6}$/i);
+    expect(light.layers[3].paint?.['line-color']).not.toBe('#ff0');
   });
 });

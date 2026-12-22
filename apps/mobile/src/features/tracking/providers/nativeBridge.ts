@@ -76,6 +76,7 @@ interface BesideNativeModuleShape {
     timeText: string,
     isCharging: boolean,
     isOnline: boolean,
+    networkType?: string,
   ) => Promise<boolean>;
   sendPartnerEventNotification?: (title: string, body: string) => Promise<boolean>;
   copyToClipboard?: (text: string) => Promise<boolean>;
@@ -251,6 +252,7 @@ export async function showPersistentPartnerNotification(
   timeText: string,
   isCharging: boolean,
   isOnline: boolean,
+  networkType = '',
 ): Promise<boolean> {
   if (nativeModule?.showPersistentPartnerNotification) {
     return nativeModule.showPersistentPartnerNotification(
@@ -261,6 +263,7 @@ export async function showPersistentPartnerNotification(
       timeText,
       isCharging,
       isOnline,
+      networkType,
     );
   }
   return false;

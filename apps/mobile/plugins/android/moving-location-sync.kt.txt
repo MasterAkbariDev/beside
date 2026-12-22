@@ -5,11 +5,13 @@
       if (baseUrl.isBlank() || token.isBlank() || userId.isBlank()) return false
       val hasSpeed = loc.hasSpeed() && loc.speed.isFinite() && loc.speed >= 0f
       val speed = if (hasSpeed) loc.speed.toDouble() else Double.NaN
+      val acc = if (loc.hasAccuracy() && loc.accuracy.isFinite()) loc.accuracy.toDouble() else Double.NaN
       val movement = when {
         !hasSpeed -> "unknown"
-        speed >= 8.0 -> "driving"
+        !acc.isNaN() && acc > 80.0 && speed >= 0.6 && speed < 4.5 -> "unknown"
+        speed >= 8.5 -> "driving"
         speed >= 4.5 -> "cycling"
-        speed >= 2.4 -> "running"
+        speed >= 2.2 -> "running"
         speed >= 0.6 -> "walking"
         else -> "stationary"
       }

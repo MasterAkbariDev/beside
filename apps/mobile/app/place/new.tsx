@@ -101,7 +101,7 @@ export default function NewPlaceScreen() {
   });
 
   const radius = watch('radiusMeters');
-  const styleUrl = useThemedMapStyle(theme.mode);
+  const styleUrl = useThemedMapStyle(theme.mode, false, theme.preset);
   const previewCircle = useMemo(
     () => (selectedCoords ? createGeoJsonCircle(selectedCoords, radius) : null),
     [selectedCoords, radius],
@@ -175,8 +175,18 @@ export default function NewPlaceScreen() {
         keyboardShouldPersistTaps="handled"
         automaticallyAdjustKeyboardInsets
       >
-        {/* Visual Geofence Radius Preview + Floating Search Bar */}
-        <View style={{ position: 'relative', zIndex: 25 }}>
+        {/* Dedicated Full-Width Search Bar (results float cleanly above the map) */}
+        <View style={{ zIndex: 40 }}>
+          <PlaceMapSearchBar
+            language={language}
+            biasCoords={selectedCoords ?? (hasSelfLoc ? selfLocation.coordinates : null)}
+            onSelectLocation={handleSearchSelect}
+            onFocusChange={() => setMapInteracting(false)}
+          />
+        </View>
+
+        {/* Visual Geofence Radius Preview */}
+        <View style={{ position: 'relative', zIndex: 10 }}>
           <View
             onStartShouldSetResponderCapture={() => {
               setMapInteracting(true);
@@ -272,22 +282,6 @@ export default function NewPlaceScreen() {
               {isRtl ? 'برای انتخاب موقعیت روی نقشه ضربه بزنید' : 'Tap map to select location'}
             </Text>
           </View>
-          </View>
-          <View
-            style={{
-              position: 'absolute',
-              left: 10,
-              right: 52,
-              top: 10,
-              zIndex: 30,
-            }}
-          >
-            <PlaceMapSearchBar
-              language={language}
-              compact
-              onSelectLocation={handleSearchSelect}
-              onFocusChange={() => setMapInteracting(false)}
-            />
           </View>
           <Pressable
             onPress={() => setMapMaximized((m) => !m)}
@@ -617,7 +611,11 @@ export default function NewPlaceScreen() {
               zIndex: 30,
             }}
           >
-            <PlaceMapSearchBar language={language} onSelectLocation={handleSearchSelect} />
+            <PlaceMapSearchBar
+              language={language}
+              biasCoords={selectedCoords ?? (hasSelfLoc ? selfLocation.coordinates : null)}
+              onSelectLocation={handleSearchSelect}
+            />
           </View>
           <Pressable
             onPress={() => setMapMaximized(false)}

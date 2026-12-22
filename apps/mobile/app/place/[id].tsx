@@ -82,7 +82,7 @@ export default function EditPlaceScreen() {
     place?.coordinates ?? null,
   );
 
-  const styleUrl = useThemedMapStyle(theme.mode);
+  const styleUrl = useThemedMapStyle(theme.mode, false, theme.preset);
 
   const geofenceCircle = useMemo(() => {
     if (!place || !coordinates) return null;
@@ -187,7 +187,17 @@ export default function EditPlaceScreen() {
         keyboardShouldPersistTaps="handled"
         automaticallyAdjustKeyboardInsets
       >
-        <View style={{ position: 'relative', zIndex: 25 }}>
+        {/* Dedicated Full-Width Search Bar (results float cleanly above the map) */}
+        <View style={{ zIndex: 40 }}>
+          <PlaceMapSearchBar
+            language={language}
+            biasCoords={coordinates}
+            onSelectLocation={handleSearchSelect}
+            onFocusChange={() => setMapInteracting(false)}
+          />
+        </View>
+
+        <View style={{ position: 'relative', zIndex: 10 }}>
           <View
             onStartShouldSetResponderCapture={() => {
               setMapInteracting(true);
@@ -265,22 +275,6 @@ export default function EditPlaceScreen() {
               {isRtl ? 'برای جابه‌جایی پین روی نقشه ضربه بزنید' : 'Tap map to move pin'}
             </Text>
           </View>
-          </View>
-          <View
-            style={{
-              position: 'absolute',
-              left: 10,
-              right: 52,
-              top: 10,
-              zIndex: 30,
-            }}
-          >
-            <PlaceMapSearchBar
-              language={language}
-              compact
-              onSelectLocation={handleSearchSelect}
-              onFocusChange={() => setMapInteracting(false)}
-            />
           </View>
           <Pressable
             onPress={() => setMapMaximized((m) => !m)}
@@ -580,7 +574,11 @@ export default function EditPlaceScreen() {
               zIndex: 30,
             }}
           >
-            <PlaceMapSearchBar language={language} onSelectLocation={handleSearchSelect} />
+            <PlaceMapSearchBar
+              language={language}
+              biasCoords={coordinates}
+              onSelectLocation={handleSearchSelect}
+            />
           </View>
           <Pressable
             onPress={() => setMapMaximized(false)}

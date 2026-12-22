@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   ActivityIndicator,
   BackHandler,
+  Image,
   Pressable,
   StyleSheet,
   Text,
@@ -127,7 +128,7 @@ export function PairMapView() {
   const [mapError, setMapError] = useState<string | null>(null);
   const [permBannerDismissed, setPermBannerDismissed] = useState(false);
 
-  const styleUrl = useThemedMapStyle(theme.mode, is3DMode);
+  const styleUrl = useThemedMapStyle(theme.mode, is3DMode, theme.preset);
 
   const hasSelfLocation = hasUsableLocation(selfLocation);
   const hasPartnerLocation = isPaired && hasUsableLocation(partner.location);
@@ -616,7 +617,7 @@ export function PairMapView() {
       </Map>
 
       {/* Top Status Banner + Separate Alerts & Settings Floating Boxes */}
-      <View style={styles.topOverlay} pointerEvents="box-none">
+      <View style={[styles.topOverlay, { zIndex: 20 }]} pointerEvents="box-none">
         <View style={styles.topBarRow} pointerEvents="box-none">
           <View
             style={[
@@ -1078,7 +1079,83 @@ export function PairMapView() {
         </View>
       </View>
 
-      {mapLoading ? (
+      {/* Tasteful atmospheric veil while waiting for first valid coordinate — prevents ugly whole-world/Asia flash */}
+      {!(hasSelfLocation || hasPartnerLocation) ? (
+        <View
+          pointerEvents="none"
+          style={[
+            StyleSheet.absoluteFill,
+            {
+              backgroundColor: theme.colors.background,
+              alignItems: 'center',
+              justifyContent: 'center',
+              paddingHorizontal: 32,
+              zIndex: 4,
+            },
+          ]}
+        >
+          <View
+            style={{
+              width: 96,
+              height: 96,
+              borderRadius: 26,
+              overflow: 'hidden',
+              borderWidth: 1,
+              borderColor: theme.colors.border,
+              marginBottom: 18,
+              elevation: 12,
+              shadowColor: theme.colors.primaryAccent,
+              shadowOpacity: 0.28,
+              shadowRadius: 24,
+              shadowOffset: { width: 0, height: 10 },
+            }}
+          >
+            <Image
+              source={require('../../../assets/icon.png')}
+              style={{ width: '100%', height: '100%' }}
+              resizeMode="cover"
+            />
+          </View>
+          <Text
+            style={{
+              color: theme.colors.primaryText,
+              fontSize: 18,
+              fontFamily: fontForLang(language, 'bold'),
+              marginBottom: 6,
+              textAlign: 'center',
+            }}
+          >
+            {isPaired
+              ? language === 'fa'
+                ? 'در حال پیدا کردن موقعیت زنده…'
+                : 'Finding your live location…'
+              : language === 'fa'
+                ? 'آماده برای نقشه دو نفره'
+                : 'Ready for your shared map'}
+          </Text>
+          <Text
+            style={{
+              color: theme.colors.secondaryText,
+              fontSize: 13,
+              lineHeight: 20,
+              fontFamily: fontForLang(language, 'regular'),
+              textAlign: 'center',
+              marginBottom: 16,
+            }}
+          >
+            {isPaired
+              ? language === 'fa'
+                ? 'به محض دریافت اولین سیگنال دقیق، نقشه به صورت خودکار نمایش داده می‌شود.'
+                : 'Your map will glide right into view as soon as the first accurate fix arrives.'
+              : language === 'fa'
+                ? 'برای مشاهده موقعیت زنده، از بخش تنظیمات به همسفر خود متصل شوید.'
+                : 'Connect with your partner in Settings to start sharing your live map.'}
+          </Text>
+          <ActivityIndicator size="small" color={theme.colors.primaryAccent} />
+        </View>
+      ) : null}
+
+      {mapLoading && (hasSelfLocation || hasPartnerLocation) ? (
         <View
           style={[
             styles.loadingChip,
@@ -1098,7 +1175,7 @@ export function PairMapView() {
               },
             ]}
           >
-            Loading Midnight Map…
+            {language === 'fa' ? 'در حال بارگذاری نقشه…' : 'Loading map…'}
           </Text>
         </View>
       ) : null}

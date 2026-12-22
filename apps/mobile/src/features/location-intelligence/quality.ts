@@ -229,7 +229,7 @@ export function formatPresentationLabel(state: LocationPresentationState): strin
     case 'last_known':
       return 'Last known';
     case 'stale':
-      return 'Stale';
+      return 'Outdated';
     case 'unavailable':
       return 'Unavailable';
   }

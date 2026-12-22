@@ -135,50 +135,10 @@ class BesideLocationService : Service() {
       return START_NOT_STICKY
     }
 
-    val isFa = BesideBackgroundPrefs.getLanguage(applicationContext) == "fa"
-    val statIcon = resources.getIdentifier("ic_stat_beside", "drawable", packageName)
-    val iconRes = if (statIcon != 0) statIcon else android.R.drawable.ic_dialog_map
-    val launchIntent = packageManager.getLaunchIntentForPackage(packageName)
-    val pendingLaunch = if (launchIntent != null) {
-      PendingIntent.getActivity(
-        this,
-        105,
-        launchIntent,
-        PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-      )
-    } else null
-    val restoreIntent = Intent(this, BesideNotificationDismissReceiver::class.java).apply {
-      action = BesideNotificationDismissReceiver.ACTION_RESTORE_FOREGROUND
-    }
-    val pendingRestore = PendingIntent.getBroadcast(
-      this,
-      106,
-      restoreIntent,
-      PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-    )
-
-    val notification = NotificationCompat.Builder(this, CHANNEL_ID)
-      .setContentTitle(if (isFa) "کنارت • اتصال زنده فعال" else "Beside • Live Connection")
-      .setContentText(
-        if (isFa) "اشتراک‌گذاری موقعیت و اعلان‌های همسفر فعال است"
-        else "Keeping you and your partner connected in the background"
-      )
-      .setSmallIcon(iconRes)
-      .setColor(0xFFF08A9D.toInt())
-      .setOngoing(true)
-      .setAutoCancel(false)
-      .setShowWhen(false)
-      .setOnlyAlertOnce(true)
-      .setCategory(NotificationCompat.CATEGORY_SERVICE)
-      .setPriority(NotificationCompat.PRIORITY_LOW)
-      .setDeleteIntent(pendingRestore)
-      .apply {
-        if (pendingLaunch != null) setContentIntent(pendingLaunch)
-      }
-      .build()
-      .apply {
-        this.flags = this.flags or android.app.Notification.FLAG_NO_CLEAR or android.app.Notification.FLAG_ONGOING_EVENT
-      }
+    ensureNotificationChannel()
+    val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+    nm.cancel(BesideBackgroundPrefs.PERSISTENT_NOTIF_ID)
+    val notification = BesideBackgroundPrefs.buildLastOrDefaultPartnerNotification(applicationContext)
 
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
       startForeground(
@@ -320,11 +280,13 @@ class BesideLocationService : Service() {
       if (baseUrl.isBlank() || token.isBlank() || userId.isBlank()) return false
       val hasSpeed = loc.hasSpeed() && loc.speed.isFinite() && loc.speed >= 0f
       val speed = if (hasSpeed) loc.speed.toDouble() else Double.NaN
+      val acc = if (loc.hasAccuracy() && loc.accuracy.isFinite()) loc.accuracy.toDouble() else Double.NaN
       val movement = when {
         !hasSpeed -> "unknown"
-        speed >= 8.0 -> "driving"
+        !acc.isNaN() && acc > 80.0 && speed >= 0.6 && speed < 4.5 -> "unknown"
+        speed >= 8.5 -> "driving"
         speed >= 4.5 -> "cycling"
-        speed >= 2.4 -> "running"
+        speed >= 2.2 -> "running"
         speed >= 0.6 -> "walking"
         else -> "stationary"
       }
@@ -473,7 +435,7 @@ class BesideLocationService : Service() {
           val pNet = partnerObj.optString("networkType", "offline")
           val pCarrier = partnerObj.optString("carrierName", "")
           val pWifi = partnerObj.optString("wifiSsid", "")
-          val pMove = partnerObj.optString("movementStatus", "stationary")
+          val pMove = partnerObj.optString("movementStatus", "unknown")
           val pLastSeen = partnerObj.optString("lastSeenAt", "")
           evaluatePartnerBattery(context, partnerObj.optString("id"), pName, pBat, pChg, pLastSeen, isFa)
           val pSleeping = partnerObj.optBoolean("isLikelySleeping", false)
@@ -506,14 +468,14 @@ class BesideLocationService : Service() {
           val pLastLocMs = parseIsoUtcMs(pLastLocIso)
           val hasRecentLoc = pLastLocMs > 0L && (System.currentTimeMillis() - pLastLocMs) <= 180_000L
           val statusDisplay = when {
-            pSleeping -> if (isFa) "احتمالاً در خواب" else "Likely sleeping"
+            pSleeping -> if (isFa) "احتمالاً در خواب" else "Resting (est.)"
             !currentPlaceName.isNullOrBlank() -> if (isFa) "در $currentPlaceName" else "At $currentPlaceName"
             hasRecentLoc && pMove == "driving" -> if (isFa) "در حال رانندگی" else "Driving"
             hasRecentLoc && pMove == "walking" -> if (isFa) "در حال پیاده‌روی" else "Walking"
             hasRecentLoc && pMove == "running" -> if (isFa) "در حال دویدن" else "Running"
             hasRecentLoc && pMove == "cycling" -> if (isFa) "دوچرخه‌سواری" else "Cycling"
-            hasRecentLoc && pMove == "stationary" -> if (isFa) "ساکن" else "Stationary"
-            else -> if (isFa) "نامشخص" else "Unknown"
+            hasRecentLoc && pMove == "stationary" -> if (isFa) "در حال استراحت" else "Still"
+            else -> if (isFa) "نامشخص" else "Unavailable"
           }
           val batText = if (pLastSeen.isBlank()) "—" else "$pBat%${if (pChg) " ⚡" else ""}"
           val timeRefMs = if (pLastLocMs > 0L) pLastLocMs else parseIsoUtcMs(pLastSeen)
@@ -527,7 +489,8 @@ class BesideLocationService : Service() {
             netText = netDisplay,
             timeText = timeText,
             isCharging = pChg,
-            isOnline = isOnline
+            isOnline = isOnline,
+            networkType = if (isOnline) pNet else "offline"
           )
 
           // Poll messages and notify on new partner message

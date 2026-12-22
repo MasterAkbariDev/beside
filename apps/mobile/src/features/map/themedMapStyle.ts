@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { ResolvedThemeMode } from '../../theme/tokens';
+import { ResolvedThemeMode, ThemePresetId, createTheme } from '../../theme/tokens';
 import { MAPLIBRE_STYLE_URLS } from './mapStyles';
 
 interface StyleLayer {
@@ -17,39 +17,55 @@ export interface MapLibreStyleDoc {
 
 const cachedBaseStyles: Partial<Record<ResolvedThemeMode, MapLibreStyleDoc>> = {};
 
+function mixHex(a: string, b: string, t: number): string {
+  const ca = a.replace('#', '');
+  const cb = b.replace('#', '');
+  const r1 = parseInt(ca.slice(0, 2), 16) || 0;
+  const g1 = parseInt(ca.slice(2, 4), 16) || 0;
+  const b1 = parseInt(ca.slice(4, 6), 16) || 0;
+  const r2 = parseInt(cb.slice(0, 2), 16) || 0;
+  const g2 = parseInt(cb.slice(2, 4), 16) || 0;
+  const b2 = parseInt(cb.slice(4, 6), 16) || 0;
+  const r = Math.round(r1 + (r2 - r1) * t);
+  const g = Math.round(g1 + (g2 - g1) * t);
+  const bl = Math.round(b1 + (b2 - b1) * t);
+  return `#${r.toString(16).padStart(2, '0')}${g.toString(16).padStart(2, '0')}${bl.toString(16).padStart(2, '0')}`;
+}
+
 /**
- * Harmonizes an OpenFreeMap vector style JSON to match Beside's
- * Midnight Twilight Rose (dark) or Ivory Rose (light) theme while keeping
- * rich cartographic contrast (sapphire water, sage parks, warm rose/champagne roads).
+ * Harmonizes an OpenFreeMap vector style JSON to match the active Beside theme preset
+ * (Midnight Rose, Velvet Love, Friends Aurora, Ocean Glass, Golden Dusk, Studio Minimal).
  */
 export function harmonizeMapStyle(
   base: MapLibreStyleDoc,
   mode: ResolvedThemeMode,
   enable3DBuildings = false,
+  preset: ThemePresetId = 'midnight',
 ): MapLibreStyleDoc {
+  const t = createTheme(mode, preset);
   const palette =
     mode === 'dark'
       ? {
-          land: '#1F1B2C',
-          water: '#243B55',
-          park: '#233633',
-          building: '#2A253B',
-          roadMajor: '#6B485A',
-          roadMinor: '#38314C',
-          roadCasing: '#181523',
-          label: '#E4DCE8',
-          labelHalo: '#1B1826',
+          land: mixHex(t.colors.background, t.colors.surface, 0.55),
+          water: mixHex(t.colors.background, '#1E466E', 0.58),
+          park: mixHex(t.colors.background, '#245247', 0.45),
+          building: mixHex(t.colors.surface, t.colors.elevatedSurface, 0.7),
+          roadMajor: mixHex(t.colors.surface, t.colors.primaryAccent, 0.36),
+          roadMinor: mixHex(t.colors.surface, t.colors.border, 0.65),
+          roadCasing: t.colors.background,
+          label: mixHex(t.colors.primaryText, t.colors.secondaryText, 0.25),
+          labelHalo: t.colors.background,
         }
       : {
-          land: '#FAF7F8',
-          water: '#A9CEE8',
-          park: '#DCECE0',
-          building: '#EFE7EB',
-          roadMajor: '#F2B5C1',
+          land: t.colors.background,
+          water: mixHex('#A9CEE8', t.colors.secondaryAccent, 0.14),
+          park: mixHex('#DCECE0', t.colors.success, 0.12),
+          building: mixHex(t.colors.surface, t.colors.elevatedSurface, 0.8),
+          roadMajor: mixHex('#FFFFFF', t.colors.primaryAccent, 0.28),
           roadMinor: '#FFFFFF',
-          roadCasing: '#E2D4DA',
-          label: '#3A2E37',
-          labelHalo: '#FAF7F8',
+          roadCasing: t.colors.border,
+          label: t.colors.primaryText,
+          labelHalo: t.colors.surface,
         };
 
   const layers = base.layers.map((layer) => {
@@ -124,6 +140,7 @@ export function harmonizeMapStyle(
 export function useThemedMapStyle(
   mode: ResolvedThemeMode,
   enable3DBuildings = false,
+  preset: ThemePresetId = 'midnight',
 ): string {
   const fallbackUrl = MAPLIBRE_STYLE_URLS[mode];
   const [styleValue, setStyleValue] = useState<string>(fallbackUrl);
@@ -139,7 +156,7 @@ export function useThemedMapStyle(
           base = (await res.json()) as MapLibreStyleDoc;
           cachedBaseStyles[mode] = base;
         }
-        const harmonized = harmonizeMapStyle(base, mode, enable3DBuildings);
+        const harmonized = harmonizeMapStyle(base, mode, enable3DBuildings, preset);
         if (active) {
           setStyleValue(JSON.stringify(harmonized));
         }
@@ -151,7 +168,7 @@ export function useThemedMapStyle(
     return () => {
       active = false;
     };
-  }, [mode, fallbackUrl, enable3DBuildings]);
+  }, [mode, fallbackUrl, enable3DBuildings, preset]);
 
   return styleValue;
 }

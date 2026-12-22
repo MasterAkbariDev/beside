@@ -1,3 +1,4 @@
+import { formatDurationMinutes } from '../../utils/format';
 import { ServerLocationItem } from '../../services/apiClient';
 import { AppLanguage } from '../../i18n/translations';
 import { haversineDistanceMeters } from '../location-intelligence/quality';
@@ -299,10 +300,7 @@ export function reconstructPartnerTimeline(
         id: `trip-${first.id}`,
         type: 'trip',
         title: `${originLabel} → ${destLabel}`,
-        subtitle:
-          lang === 'fa'
-            ? `${distText} • ${durationMin} دقیقه`
-            : `${distText} • ${durationMin} min`,
+        subtitle: `${distText} • ${formatDurationMinutes(durationMin, lang)}`,
         startTime: first.recordedAt,
         endTime: last.recordedAt,
         durationMinutes: durationMin,
@@ -336,8 +334,8 @@ export function reconstructPartnerTimeline(
         title: originLabel,
         subtitle:
           lang === 'fa'
-            ? `توقف • ${durationMin} دقیقه (${formatHm(first.recordedAt)})`
-            : `Stayed • ${durationMin} min (${formatHm(first.recordedAt)})`,
+            ? `توقف • ${formatDurationMinutes(durationMin, lang)} (${formatHm(first.recordedAt)})`
+            : `Stayed • ${formatDurationMinutes(durationMin, lang)} (${formatHm(first.recordedAt)})`,
         startTime: first.recordedAt,
         endTime: last.recordedAt,
         durationMinutes: durationMin,
@@ -392,8 +390,8 @@ export function reconstructPartnerTimeline(
       prev.durationMinutes = totalMin;
       prev.subtitle =
         lang === 'fa'
-          ? `توقف • ${totalMin} دقیقه (${formatHm(prev.startTime)})`
-          : `Stayed • ${totalMin} min (${formatHm(prev.startTime)})`;
+          ? `توقف • ${formatDurationMinutes(totalMin, lang)} (${formatHm(prev.startTime)})`
+          : `Stayed • ${formatDurationMinutes(totalMin, lang)} (${formatHm(prev.startTime)})`;
     } else {
       merged.push(item);
     }

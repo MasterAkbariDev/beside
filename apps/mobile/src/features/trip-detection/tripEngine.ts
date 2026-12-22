@@ -8,6 +8,7 @@ import {
   TripStop,
 } from '../../types/domain';
 import { haversineDistanceMeters } from '../location-intelligence/quality';
+import { formatDurationMinutes } from '../../utils/format';
 
 const STATIONARY_RADIUS_M = 75;
 const DEPARTURE_DISTANCE_M = 120;
@@ -90,7 +91,7 @@ function buildTripEntry(
         stops.push({
           id: `stop-${id}-${i}`,
           coordinates: cur.coordinates,
-          label: `Stop (${Math.round(dtMs / 60_000)} min)`,
+          label: `Stop (${formatDurationMinutes(Math.round(dtMs / 60_000))})`,
           arrivedAt: formatHHMM(prev.timestamp),
           departedAt: formatHHMM(cur.timestamp),
           dwellMinutes: Math.round(dtMs / 60_000),
@@ -180,7 +181,7 @@ export function reconstructTimelineFromSamples(
             id: `stay-${entries.length + 1}`,
             type: 'stay',
             title: matched?.name ?? 'Stationary Area',
-            subtitle: `Stationary • ${stayDurationMin} min`,
+            subtitle: `Still • ${formatDurationMinutes(stayDurationMin)}`,
             startTime: formatHHMM(segmentSamples[0].timestamp),
             endTime: formatHHMM(
               segmentSamples[segmentSamples.length - 1].timestamp,
@@ -252,7 +253,7 @@ export function reconstructTimelineFromSamples(
         id: `stay-${entries.length + 1}`,
         type: 'stay',
         title: matched?.name ?? 'Stationary Area',
-        subtitle: `Stationary • ${stayDurationMin} min`,
+        subtitle: `Still • ${formatDurationMinutes(stayDurationMin)}`,
         startTime: formatHHMM(segmentSamples[0].timestamp),
         endTime: formatHHMM(segmentSamples[segmentSamples.length - 1].timestamp),
         durationMinutes: stayDurationMin,

@@ -111,6 +111,7 @@ function pushPersistentPartnerBanner(state: {
       isFa ? 'آفلاین' : 'Waiting',
       false,
       false,
+      'offline',
     ).catch(() => { });
     return;
   }
@@ -177,6 +178,7 @@ function pushPersistentPartnerBanner(state: {
     timeText,
     p.isCharging,
     p.isOnline,
+    p.isOnline ? p.networkType : 'offline',
   ).catch(() => { });
 }
 

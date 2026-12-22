@@ -304,15 +304,26 @@ export function translatePlaceCategory(cat: string, lang: AppLanguage): string {
 
 export function translateMovementStatus(status: string, lang: AppLanguage): string {
   if (lang !== 'fa') {
-    if (status === 'stationary') return 'At rest';
-    return status.charAt(0).toUpperCase() + status.slice(1);
+    const labels: Record<string, string> = {
+      stationary: 'Still',
+      walking: 'Walking',
+      running: 'Running',
+      cycling: 'Cycling',
+      driving: 'Driving',
+      sleeping: 'Resting (est.)',
+      stale: 'Outdated',
+      unknown: 'Unavailable',
+    };
+    return labels[status] ?? (status.charAt(0).toUpperCase() + status.slice(1));
   }
   const map: Record<string, string> = {
-    stationary: 'در حال استراحت',
+    stationary: 'بی‌حرکت',
     walking: 'در حال پیاده‌روی',
     running: 'در حال دویدن',
     cycling: 'دوچرخه‌سواری',
     driving: 'در حال رانندگی',
+    sleeping: 'احتمالاً در خواب',
+    stale: 'موقعیت قدیمی',
     unknown: 'نامشخص',
   };
   return map[status] ?? status;
