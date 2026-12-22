@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useMemo, useRef, useState } from 'react';
 import {
   Modal,
   Pressable,
@@ -14,6 +14,7 @@ import { useLocalSearchParams, useRouter } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import {
   Camera,
+  type CameraRef,
   GeoJSONSource,
   Layer,
   Map,
@@ -31,10 +32,15 @@ import { useTheme } from '../../src/theme/ThemeProvider';
 import { useAppStore } from '../../src/stores/useAppStore';
 import { createGeoJsonCircle } from '../../src/utils/format';
 import { useThemedMapStyle } from '../../src/features/map/themedMapStyle';
-import { PlaceCategory } from '../../src/types/domain';
+import { Coordinates, PlaceCategory } from '../../src/types/domain';
 import { SurfaceCard } from '../../src/components/SurfaceCard';
 import { SnappyPressable } from '../../src/components/SnappyPressable';
-import { PlaceIconPicker, PlaceNameSuggestions } from '../../src/components/PlaceOptions';
+import { PlaceIconPicker } from '../../src/components/PlaceOptions';
+import { PlaceMapSearchBar } from '../../src/components/PlaceMapSearchBar';
+import {
+  resolveCategoryOnNameType,
+  resolvePlaceIconTap,
+} from '../../src/features/places/placeFormHelpers';
 import { fontForLang } from '../../src/i18n/translations';
 
 const PLACE_COLORS = ['#F08A9D', '#8DBAE8', '#6CD4B0', '#F0C987', '#C1A6F5'];
@@ -66,6 +72,12 @@ export default function EditPlaceScreen() {
     place?.notifyDeparture ?? true,
   );
   const [mapMaximized, setMapMaximized] = useState(false);
+  const [mapInteracting, setMapInteracting] = useState(false);
+  const [iconManuallyPicked, setIconManuallyPicked] = useState(
+    Boolean(place && place.category !== 'custom'),
+  );
+  const cameraRef = useRef<CameraRef>(null);
+  const fullCameraRef = useRef<CameraRef>(null);
   const [coordinates, setCoordinates] = useState(
     place?.coordinates ?? null,
   );
@@ -104,6 +116,20 @@ export default function EditPlaceScreen() {
     if (Array.isArray(lngLat) && lngLat.length === 2) {
       setCoordinates({ longitude: lngLat[0], latitude: lngLat[1] });
     }
+  };
+
+  const handleSearchSelect = (coords: Coordinates) => {
+    setCoordinates(coords);
+    cameraRef.current?.easeTo({
+      center: [coords.longitude, coords.latitude],
+      zoom: 15.5,
+      duration: 500,
+    });
+    fullCameraRef.current?.easeTo({
+      center: [coords.longitude, coords.latitude],
+      zoom: 15.5,
+      duration: 500,
+    });
   };
 
   const onSave = () => {
@@ -155,25 +181,40 @@ export default function EditPlaceScreen() {
       </View>
 
       <KeyboardAvoidingView style={{ flex: 1 }} behavior="padding">
-      <ScrollView contentContainerStyle={[styles.content, { paddingBottom: 120 }]} keyboardShouldPersistTaps="handled" automaticallyAdjustKeyboardInsets>
-        <View
-          style={[
-            styles.mapPreview,
-            {
-              height: 175,
-              borderColor: theme.colors.border,
-              borderRadius: theme.radii.card,
-            },
-          ]}
-        >
+      <ScrollView
+        scrollEnabled={!mapInteracting}
+        contentContainerStyle={[styles.content, { paddingBottom: 120 }]}
+        keyboardShouldPersistTaps="handled"
+        automaticallyAdjustKeyboardInsets
+      >
+        <View style={{ position: 'relative', zIndex: 25 }}>
+          <View
+            onStartShouldSetResponderCapture={() => {
+              setMapInteracting(true);
+              return false;
+            }}
+            onTouchEnd={() => setMapInteracting(false)}
+            onTouchCancel={() => setMapInteracting(false)}
+            style={[
+              styles.mapPreview,
+              {
+                height: 230,
+                borderColor: theme.colors.border,
+                borderRadius: theme.radii.card,
+              },
+            ]}
+          >
           <Map
             style={StyleSheet.absoluteFill}
             mapStyle={styleUrl}
             logo={false}
             attribution={false}
             onPress={handleMapPress}
+            onRegionWillChange={() => setMapInteracting(true)}
+            onRegionDidChange={() => setMapInteracting(false)}
           >
             <Camera
+              ref={cameraRef}
               initialViewState={{
                 center: [
                   coordinates.longitude,
@@ -224,13 +265,34 @@ export default function EditPlaceScreen() {
               {isRtl ? 'برای جابه‌جایی پین روی نقشه ضربه بزنید' : 'Tap map to move pin'}
             </Text>
           </View>
+          </View>
+          <View
+            style={{
+              position: 'absolute',
+              left: 10,
+              right: 52,
+              top: 10,
+              zIndex: 30,
+            }}
+          >
+            <PlaceMapSearchBar
+              language={language}
+              compact
+              onSelectLocation={handleSearchSelect}
+              onFocusChange={() => setMapInteracting(false)}
+            />
+          </View>
           <Pressable
             onPress={() => setMapMaximized((m) => !m)}
             style={[
               styles.maxBtn,
               {
+                width: 36,
+                height: 36,
+                borderRadius: 11,
                 backgroundColor: theme.colors.surface,
                 borderColor: theme.colors.border,
+                zIndex: 31,
               },
             ]}
           >
@@ -257,7 +319,14 @@ export default function EditPlaceScreen() {
           </Text>
           <TextInput
             value={name}
-            onChangeText={setName}
+            onChangeText={(text) => {
+              setName(text);
+              const nextCat = resolveCategoryOnNameType({
+                currentCategory: category,
+                iconManuallyPicked,
+              });
+              if (nextCat !== category) setCategory(nextCat);
+            }}
             autoCapitalize="words"
             style={[
               styles.input,
@@ -271,7 +340,6 @@ export default function EditPlaceScreen() {
               },
             ]}
           />
-          <PlaceNameSuggestions language={language} onSelect={setName} />
 
           <Text
             style={[
@@ -286,7 +354,22 @@ export default function EditPlaceScreen() {
           >
             {isRtl ? 'آیکون مکان' : 'Place Icon'}
           </Text>
-          <PlaceIconPicker language={language} value={category} onSelect={setCategory} />
+          <PlaceIconPicker
+            language={language}
+            value={category}
+            onSelect={(selectedCategory) => {
+              setIconManuallyPicked(true);
+              const resolved = resolvePlaceIconTap({
+                selectedCategory,
+                currentName: name,
+                language,
+              });
+              setCategory(resolved.category);
+              if (resolved.nextName !== null) {
+                setName(resolved.nextName);
+              }
+            }}
+          />
 
           <Text
             style={[
@@ -435,6 +518,7 @@ export default function EditPlaceScreen() {
             onPress={handleMapPress}
           >
             <Camera
+              ref={fullCameraRef}
               initialViewState={{
                 center: [
                   coordinates.longitude,
@@ -487,6 +571,17 @@ export default function EditPlaceScreen() {
                 : 'Tap anywhere on the map to set location'}
             </Text>
           </View>
+          <View
+            style={{
+              position: 'absolute',
+              left: 14,
+              right: 62,
+              top: insets.top + 12,
+              zIndex: 30,
+            }}
+          >
+            <PlaceMapSearchBar language={language} onSelectLocation={handleSearchSelect} />
+          </View>
           <Pressable
             onPress={() => setMapMaximized(false)}
             style={[
@@ -498,6 +593,7 @@ export default function EditPlaceScreen() {
                 height: 40,
                 backgroundColor: theme.colors.surface,
                 borderColor: theme.colors.border,
+                zIndex: 31,
               },
             ]}
           >

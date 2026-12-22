@@ -183,6 +183,8 @@ export interface AdminReset {
 export interface AppVersionRow {
   id: number;
   version: string;
+  versionCode?: number;
+  runtimeVersion?: string;
   isForced: boolean;
   releaseNotes: string;
   downloadUrl: string;

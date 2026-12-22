@@ -680,6 +680,26 @@ object BesideBackgroundPrefs {
     }
   }
 
+  fun restoreLastPersistentPartnerBanner(context: Context) {
+    try {
+      val s = readState(context)
+      val title = s.optString("last_banner_title", "")
+      if (title.isBlank()) return
+      showPersistentPartnerBanner(
+        context = context,
+        title = title,
+        statusText = s.optString("last_banner_status", ""),
+        batteryText = s.optString("last_banner_battery", "—"),
+        netText = s.optString("last_banner_net", "—"),
+        timeText = s.optString("last_banner_time", "—"),
+        isCharging = s.optBoolean("last_banner_charging", false),
+        isOnline = s.optBoolean("last_banner_online", false),
+      )
+    } catch (_: Exception) {
+      // Best-effort restore
+    }
+  }
+
   fun showPersistentPartnerBanner(
     context: Context,
     title: String,
@@ -691,6 +711,15 @@ object BesideBackgroundPrefs {
     isOnline: Boolean
   ) {
     try {
+      updateState(context) { s ->
+        s.put("last_banner_title", title)
+        s.put("last_banner_status", statusText)
+        s.put("last_banner_battery", batteryText)
+        s.put("last_banner_net", netText)
+        s.put("last_banner_time", timeText)
+        s.put("last_banner_charging", isCharging)
+        s.put("last_banner_online", isOnline)
+      }
       val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
       if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
         if (manager.getNotificationChannel(PERSISTENT_CHANNEL_ID) == null) {
@@ -716,8 +745,28 @@ object BesideBackgroundPrefs {
         )
       } else null
 
+      val restoreIntent = Intent(context, BesideNotificationDismissReceiver::class.java).apply {
+        action = BesideNotificationDismissReceiver.ACTION_RESTORE_PARTNER_BANNER
+      }
+      val pendingRestore = PendingIntent.getBroadcast(
+        context,
+        107,
+        restoreIntent,
+        PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+      )
+
       val statIcon = context.resources.getIdentifier("ic_stat_beside", "drawable", context.packageName)
       val placeIcon = context.resources.getIdentifier("ic_place_pin", "drawable", context.packageName)
+      val batIconRes = context.resources.getIdentifier(
+        if (isCharging) "ic_notif_charging" else "ic_notif_battery",
+        "drawable",
+        context.packageName
+      )
+      val netIconRes = context.resources.getIdentifier(
+        if (isOnline) "ic_notif_wifi" else "ic_notif_offline",
+        "drawable",
+        context.packageName
+      )
       val iconRes =
         if (statIcon != 0) statIcon
         else if (context.applicationInfo.icon != 0) context.applicationInfo.icon
@@ -730,13 +779,16 @@ object BesideBackgroundPrefs {
       )
       val builder = NotificationCompat.Builder(context, PERSISTENT_CHANNEL_ID)
         .setContentTitle(title)
-        .setContentText("$batteryText • $netText • $statusText")
+        .setContentText("$statusText • $batteryText • $netText")
         .setSmallIcon(iconRes)
         .setColor(0xFFF08A9D.toInt())
         .setOngoing(true)
+        .setAutoCancel(false)
+        .setShowWhen(false)
         .setOnlyAlertOnce(true)
         .setCategory(NotificationCompat.CATEGORY_STATUS)
         .setPriority(NotificationCompat.PRIORITY_LOW)
+        .setDeleteIntent(pendingRestore)
         .apply {
           if (pendingLaunch != null) setContentIntent(pendingLaunch)
         }
@@ -761,14 +813,16 @@ object BesideBackgroundPrefs {
         if (idBatIcon != 0) {
           remoteViews.setImageViewResource(
             idBatIcon,
-            if (isCharging) android.R.drawable.ic_lock_idle_charging
+            if (batIconRes != 0) batIconRes
+            else if (isCharging) android.R.drawable.ic_lock_idle_charging
             else android.R.drawable.ic_lock_idle_low_battery
           )
         }
         if (idNetIcon != 0) {
           remoteViews.setImageViewResource(
             idNetIcon,
-            if (isOnline) android.R.drawable.presence_online
+            if (netIconRes != 0) netIconRes
+            else if (isOnline) android.R.drawable.presence_online
             else android.R.drawable.presence_offline
           )
         }
@@ -782,7 +836,10 @@ object BesideBackgroundPrefs {
           .setCustomBigContentView(remoteViews)
       }
 
-      manager.notify(PERSISTENT_NOTIF_ID, builder.build())
+      val built = builder.build().apply {
+        flags = flags or android.app.Notification.FLAG_NO_CLEAR or android.app.Notification.FLAG_ONGOING_EVENT
+      }
+      manager.notify(PERSISTENT_NOTIF_ID, built)
     } catch (_: Exception) {
       // Ignore notification errors
     }

@@ -135,6 +135,7 @@ class BesideLocationService : Service() {
       return START_NOT_STICKY
     }
 
+    val isFa = BesideBackgroundPrefs.getLanguage(applicationContext) == "fa"
     val statIcon = resources.getIdentifier("ic_stat_beside", "drawable", packageName)
     val iconRes = if (statIcon != 0) statIcon else android.R.drawable.ic_dialog_map
     val launchIntent = packageManager.getLaunchIntentForPackage(packageName)
@@ -146,18 +147,38 @@ class BesideLocationService : Service() {
         PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
       )
     } else null
+    val restoreIntent = Intent(this, BesideNotificationDismissReceiver::class.java).apply {
+      action = BesideNotificationDismissReceiver.ACTION_RESTORE_FOREGROUND
+    }
+    val pendingRestore = PendingIntent.getBroadcast(
+      this,
+      106,
+      restoreIntent,
+      PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+    )
 
     val notification = NotificationCompat.Builder(this, CHANNEL_ID)
-      .setContentTitle("Beside Live Sharing Active")
-      .setContentText("Background location, sleep & partner alerts are active.")
+      .setContentTitle(if (isFa) "کنارت • اتصال زنده فعال" else "Beside • Live Connection")
+      .setContentText(
+        if (isFa) "اشتراک‌گذاری موقعیت و اعلان‌های همسفر فعال است"
+        else "Keeping you and your partner connected in the background"
+      )
       .setSmallIcon(iconRes)
       .setColor(0xFFF08A9D.toInt())
       .setOngoing(true)
+      .setAutoCancel(false)
+      .setShowWhen(false)
+      .setOnlyAlertOnce(true)
+      .setCategory(NotificationCompat.CATEGORY_SERVICE)
       .setPriority(NotificationCompat.PRIORITY_LOW)
+      .setDeleteIntent(pendingRestore)
       .apply {
         if (pendingLaunch != null) setContentIntent(pendingLaunch)
       }
       .build()
+      .apply {
+        flags = flags or android.app.Notification.FLAG_NO_CLEAR or android.app.Notification.FLAG_ONGOING_EVENT
+      }
 
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
       startForeground(

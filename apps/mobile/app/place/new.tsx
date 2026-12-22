@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useMemo, useRef, useState } from 'react';
 import {
   Modal,
   Pressable,
@@ -14,6 +14,7 @@ import { useRouter } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import {
   Camera,
+  type CameraRef,
   GeoJSONSource,
   Layer,
   Map,
@@ -29,7 +30,13 @@ import { createGeoJsonCircle } from '../../src/utils/format';
 import { hasUsableLocation } from '../../src/features/location-intelligence/quality';
 import { useThemedMapStyle } from '../../src/features/map/themedMapStyle';
 import { SurfaceCard } from '../../src/components/SurfaceCard';
-import { PlaceIconPicker, PlaceNameSuggestions } from '../../src/components/PlaceOptions';
+import { PlaceIconPicker } from '../../src/components/PlaceOptions';
+import { PlaceMapSearchBar } from '../../src/components/PlaceMapSearchBar';
+import {
+  resolveCategoryOnNameType,
+  resolvePlaceIconTap,
+} from '../../src/features/places/placeFormHelpers';
+import { Coordinates } from '../../src/types/domain';
 import { fontForLang } from '../../src/i18n/translations';
 
 const placeSchema = z.object({
@@ -62,6 +69,10 @@ export default function NewPlaceScreen() {
   const language = useAppStore((s) => s.language);
   const isRtl = language === 'fa';
   const [mapMaximized, setMapMaximized] = useState(false);
+  const [mapInteracting, setMapInteracting] = useState(false);
+  const [iconManuallyPicked, setIconManuallyPicked] = useState(false);
+  const cameraRef = useRef<CameraRef>(null);
+  const fullCameraRef = useRef<CameraRef>(null);
   const hasPartnerLoc = isPaired && hasUsableLocation(partner.location);
   const hasSelfLoc = hasUsableLocation(selfLocation);
   const [selectedCoords, setSelectedCoords] = useState(
@@ -101,6 +112,20 @@ export default function NewPlaceScreen() {
     if (Array.isArray(lngLat) && lngLat.length === 2) {
       setSelectedCoords({ longitude: lngLat[0], latitude: lngLat[1] });
     }
+  };
+
+  const handleSearchSelect = (coords: Coordinates) => {
+    setSelectedCoords(coords);
+    cameraRef.current?.easeTo({
+      center: [coords.longitude, coords.latitude],
+      zoom: 15.5,
+      duration: 500,
+    });
+    fullCameraRef.current?.easeTo({
+      center: [coords.longitude, coords.latitude],
+      zoom: 15.5,
+      duration: 500,
+    });
   };
 
   const onSubmit = (data: PlaceFormValues) => {
@@ -144,26 +169,41 @@ export default function NewPlaceScreen() {
       </View>
 
       <KeyboardAvoidingView style={{ flex: 1 }} behavior="padding">
-      <ScrollView contentContainerStyle={[styles.content, { paddingBottom: 120 }]} keyboardShouldPersistTaps="handled" automaticallyAdjustKeyboardInsets>
-        {/* Visual Geofence Radius Preview */}
-        <View
-          style={[
-            styles.mapPreview,
-            {
-              height: 170,
-              borderColor: theme.colors.border,
-              borderRadius: theme.radii.card,
-            },
-          ]}
-        >
+      <ScrollView
+        scrollEnabled={!mapInteracting}
+        contentContainerStyle={[styles.content, { paddingBottom: 120 }]}
+        keyboardShouldPersistTaps="handled"
+        automaticallyAdjustKeyboardInsets
+      >
+        {/* Visual Geofence Radius Preview + Floating Search Bar */}
+        <View style={{ position: 'relative', zIndex: 25 }}>
+          <View
+            onStartShouldSetResponderCapture={() => {
+              setMapInteracting(true);
+              return false;
+            }}
+            onTouchEnd={() => setMapInteracting(false)}
+            onTouchCancel={() => setMapInteracting(false)}
+            style={[
+              styles.mapPreview,
+              {
+                height: 230,
+                borderColor: theme.colors.border,
+                borderRadius: theme.radii.card,
+              },
+            ]}
+          >
           <Map
             style={StyleSheet.absoluteFill}
             mapStyle={styleUrl}
             logo={false}
             attribution={false}
             onPress={handleMapPress}
+            onRegionWillChange={() => setMapInteracting(true)}
+            onRegionDidChange={() => setMapInteracting(false)}
           >
             <Camera
+              ref={cameraRef}
               initialViewState={{
                 center: selectedCoords
                   ? [selectedCoords.longitude, selectedCoords.latitude]
@@ -232,20 +272,38 @@ export default function NewPlaceScreen() {
               {isRtl ? 'برای انتخاب موقعیت روی نقشه ضربه بزنید' : 'Tap map to select location'}
             </Text>
           </View>
+          </View>
+          <View
+            style={{
+              position: 'absolute',
+              left: 10,
+              right: 52,
+              top: 10,
+              zIndex: 30,
+            }}
+          >
+            <PlaceMapSearchBar
+              language={language}
+              compact
+              onSelectLocation={handleSearchSelect}
+              onFocusChange={() => setMapInteracting(false)}
+            />
+          </View>
           <Pressable
             onPress={() => setMapMaximized((m) => !m)}
             style={{
               position: 'absolute',
               right: 10,
               top: 10,
-              width: 34,
-              height: 34,
-              borderRadius: 10,
+              width: 36,
+              height: 36,
+              borderRadius: 11,
               borderWidth: 1,
               backgroundColor: theme.colors.surface,
               borderColor: theme.colors.border,
               alignItems: 'center',
               justifyContent: 'center',
+              zIndex: 31,
             }}
           >
             {mapMaximized ? (
@@ -275,7 +333,16 @@ export default function NewPlaceScreen() {
             render={({ field: { onChange, value } }) => (
               <TextInput
                 value={value}
-                onChangeText={onChange}
+                onChangeText={(text) => {
+                  onChange(text);
+                  const nextCat = resolveCategoryOnNameType({
+                    currentCategory: watch('category'),
+                    iconManuallyPicked,
+                  });
+                  if (nextCat !== watch('category')) {
+                    setValue('category', nextCat);
+                  }
+                }}
                 autoCapitalize="words"
                 placeholder={isRtl ? 'مثلاً: خانه، محل کار، دانشگاه' : 'e.g., Home, Studio, Library'}
                 placeholderTextColor={theme.colors.muted}
@@ -307,8 +374,6 @@ export default function NewPlaceScreen() {
             </Text>
           ) : null}
 
-          <PlaceNameSuggestions language={language} onSelect={(name) => setValue('name', name, { shouldValidate: true })} />
-
           <Text
             style={[
               styles.label,
@@ -326,7 +391,22 @@ export default function NewPlaceScreen() {
             control={control}
             name="category"
             render={({ field: { onChange, value } }) => (
-              <PlaceIconPicker language={language} value={value} onSelect={onChange} />
+              <PlaceIconPicker
+                language={language}
+                value={value}
+                onSelect={(selectedCategory) => {
+                  setIconManuallyPicked(true);
+                  const resolved = resolvePlaceIconTap({
+                    selectedCategory,
+                    currentName: watch('name'),
+                    language,
+                  });
+                  onChange(resolved.category);
+                  if (resolved.nextName !== null) {
+                    setValue('name', resolved.nextName, { shouldValidate: true });
+                  }
+                }}
+              />
             )}
           />
 
@@ -457,6 +537,7 @@ export default function NewPlaceScreen() {
             onPress={handleMapPress}
           >
             <Camera
+              ref={fullCameraRef}
               initialViewState={{
                 center: selectedCoords
                   ? [selectedCoords.longitude, selectedCoords.latitude]
@@ -527,6 +608,17 @@ export default function NewPlaceScreen() {
                 : 'Tap anywhere on the map to set location'}
             </Text>
           </View>
+          <View
+            style={{
+              position: 'absolute',
+              left: 14,
+              right: 62,
+              top: insets.top + 12,
+              zIndex: 30,
+            }}
+          >
+            <PlaceMapSearchBar language={language} onSelectLocation={handleSearchSelect} />
+          </View>
           <Pressable
             onPress={() => setMapMaximized(false)}
             style={{
@@ -541,6 +633,7 @@ export default function NewPlaceScreen() {
               borderColor: theme.colors.border,
               alignItems: 'center',
               justifyContent: 'center',
+              zIndex: 31,
             }}
           >
             <Minimize2 size={18} color={theme.colors.primaryText} />

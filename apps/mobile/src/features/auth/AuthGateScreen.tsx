@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import {
   ActivityIndicator,
+  Image,
   KeyboardAvoidingView,
   Platform,
   Pressable,
@@ -11,7 +12,7 @@ import {
   View,
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { Heart, Lock, Mail, User } from 'lucide-react-native';
+import { Lock, Mail, User } from 'lucide-react-native';
 import { useTheme } from '../../theme/ThemeProvider';
 import { useAppStore } from '../../stores/useAppStore';
 import {
@@ -184,15 +185,15 @@ export function AuthGateScreen() {
             style={[
               styles.logoCircle,
               {
-                backgroundColor: theme.colors.partnerWarmthSubtle,
-                borderColor: theme.colors.primaryAccent,
+                borderColor: 'rgba(240, 138, 157, 0.45)',
+                overflow: 'hidden',
               },
             ]}
           >
-            <Heart
-              size={30}
-              color={theme.colors.primaryAccent}
-              fill={theme.colors.primaryAccent}
+            <Image
+              source={require('../../../assets/icon.png')}
+              style={{ width: '100%', height: '100%' }}
+              resizeMode="cover"
             />
           </View>
           <Text

@@ -82,4 +82,4 @@ Run `go test ./...` from `apps/server`.
 
 ## Release version
 
-The Android app is version **1.0.3**, with version code **5** and OTA runtime **1.0.3-native.5**. Native changes require a new APK. See [Release management](docs/releases.md) and [Server deployment (systemd)](docs/deployment.md).
+The Android app is version **1.0.4**, with version code **6** and OTA runtime **1.0.4-native.6**. Native changes require a new APK (`node tools/verify-ota-eligibility.mjs`). See [Release management](docs/releases.md) and [Server deployment (systemd)](docs/deployment.md).

@@ -158,6 +158,10 @@ func (s *Server) latestPartnerLocationAt(pairID, userID string) (string, time.Ti
 func NewRouter(s *Server) http.Handler {
 	mux := http.NewServeMux()
 
+	// Landing Page, Brand Assets, Health, Auto-Updater, APK Downloads & Authenticated Admin Console
+	mux.HandleFunc("GET /{$}", s.handleLandingPage)
+	mux.HandleFunc("GET /brand-icon.png", s.handleWebStaticAsset("brand-icon.png"))
+	mux.HandleFunc("GET /favicon.png", s.handleWebStaticAsset("favicon.png"))
 	mux.HandleFunc("GET /health", func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]string{
 			"status":  "ok",

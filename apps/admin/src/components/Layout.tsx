@@ -59,7 +59,12 @@ export function Layout({
     <div className="app-shell">
       <aside className={`sidebar ${sidebarOpen ? 'open' : ''}`}>
         <div className="sidebar-brand">
-          <div className="brand-mark">B</div>
+          <img
+            src="/admin/brand-icon.png"
+            alt="Beside"
+            className="brand-mark"
+            style={{ objectFit: 'cover', border: '1px solid rgba(240,138,157,0.35)' }}
+          />
           <div style={{ flex: 1 }}>
             <div className="brand-title">Beside Admin</div>
             <div className="brand-sub">Operations Console</div>

@@ -11,6 +11,7 @@ Beside Server is designed to run from **`/opt/beside-server`** under a dedicated
 ├── .env                 # Runtime secrets & configuration (chmod 0600, never committed)
 ├── server.log           # Appended stdout/stderr log (viewed in Admin Console)
 ├── admin_dist/          # Built React Admin Console SPA (served at /admin/)
+├── web_dist/            # Animated landing page (served at /)
 ├── downloads/
 │   └── beside-latest.apk
 └── ota/
@@ -53,7 +54,7 @@ NEW_DIR="/opt/beside-server"
 
 sudo systemctl stop beside-server || true
 sudo useradd --system --no-create-home --shell /usr/sbin/nologin beside || true
-sudo mkdir -p "$NEW_DIR/downloads" "$NEW_DIR/ota/bundles" "$NEW_DIR/admin_dist"
+sudo mkdir -p "$NEW_DIR/downloads" "$NEW_DIR/ota/bundles" "$NEW_DIR/admin_dist" "$NEW_DIR/web_dist"
 
 # Preserve SQLite DB (including WAL/SHM files if present), releases, and existing .env
 sudo cp -a "$OLD_DIR"/beside.db* "$NEW_DIR"/ 2>/dev/null || true
@@ -63,7 +64,7 @@ if [ -f "$OLD_DIR/.env" ]; then
   sudo cp -a "$OLD_DIR/.env" "$NEW_DIR/.env"
 fi
 
-# Update DB_PATH / ADMIN_DIST_DIR in /opt/beside-server/.env to point under /opt/beside-server
+# Update DB_PATH / ADMIN_DIST_DIR / WEB_DIST_DIR in /opt/beside-server/.env to point under /opt/beside-server
 sudo chown -R beside:beside "$NEW_DIR"
 sudo chmod 0600 "$NEW_DIR/.env"
 

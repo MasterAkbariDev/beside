@@ -558,33 +558,70 @@ func (s *Server) handleAdminAPIRevokeReset(w http.ResponseWriter, r *http.Reques
 	writeJSON(w, http.StatusOK, map[string]string{"status": "revoked"})
 }
 
+func (s *Server) latestApkMeta() (version string, versionCode int, runtimeVersion string) {
+	_ = s.DB.QueryRow(
+		`SELECT version, version_code, runtime_version FROM app_versions ORDER BY id DESC LIMIT 1`,
+	).Scan(&version, &versionCode, &runtimeVersion)
+	version = strings.TrimSpace(version)
+	runtimeVersion = strings.TrimSpace(runtimeVersion)
+	if runtimeVersion == "" && version != "" && versionCode > 0 {
+		runtimeVersion = fmt.Sprintf("%s-native.%d", version, versionCode)
+	}
+	return version, versionCode, runtimeVersion
+}
+
+func computeSuggestedOtaVersion(apkVersion string, currentManifest *OtaManifest) string {
+	base := strings.TrimSpace(apkVersion)
+	if base == "" {
+		return "1.0.0-ota.1"
+	}
+	prefix := base + "-ota."
+	if currentManifest != nil && strings.HasPrefix(currentManifest.Version, prefix) {
+		suffix := strings.TrimPrefix(currentManifest.Version, prefix)
+		var n int
+		if _, err := fmt.Sscanf(suffix, "%d", &n); err == nil && n >= 1 {
+			return fmt.Sprintf("%s%d", prefix, n+1)
+		}
+	}
+	return prefix + "1"
+}
+
 func (s *Server) handleAdminAPIListVersions(w http.ResponseWriter, r *http.Request) {
-	rows, err := s.DB.Query(`SELECT id, version, is_forced, release_notes, download_url, created_at FROM app_versions ORDER BY id DESC LIMIT 50`)
+	rows, err := s.DB.Query(`SELECT id, version, version_code, runtime_version, is_forced, release_notes, download_url, created_at FROM app_versions ORDER BY id DESC LIMIT 50`)
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "query failed"})
 		return
 	}
 	defer rows.Close()
 	type ver struct {
-		ID           int    `json:"id"`
-		Version      string `json:"version"`
-		IsForced     bool   `json:"isForced"`
-		ReleaseNotes string `json:"releaseNotes"`
-		DownloadURL  string `json:"downloadUrl"`
-		CreatedAt    string `json:"createdAt"`
+		ID             int    `json:"id"`
+		Version        string `json:"version"`
+		VersionCode    int    `json:"versionCode"`
+		RuntimeVersion string `json:"runtimeVersion"`
+		IsForced       bool   `json:"isForced"`
+		ReleaseNotes   string `json:"releaseNotes"`
+		DownloadURL    string `json:"downloadUrl"`
+		CreatedAt      string `json:"createdAt"`
 	}
 	versions := []ver{}
 	for rows.Next() {
 		var v ver
 		var f int
-		if rows.Scan(&v.ID, &v.Version, &f, &v.ReleaseNotes, &v.DownloadURL, &v.CreatedAt) == nil {
+		if rows.Scan(&v.ID, &v.Version, &v.VersionCode, &v.RuntimeVersion, &f, &v.ReleaseNotes, &v.DownloadURL, &v.CreatedAt) == nil {
 			v.IsForced = f == 1
+			if v.RuntimeVersion == "" && v.Version != "" && v.VersionCode > 0 {
+				v.RuntimeVersion = fmt.Sprintf("%s-native.%d", v.Version, v.VersionCode)
+			}
 			versions = append(versions, v)
 		}
 	}
+	latestVer, latestCode, latestRuntime := s.latestApkMeta()
 	exists, size, mod, sha := fileInfoWithSha(filepath.Join("downloads", "beside-latest.apk"))
 	writeJSON(w, http.StatusOK, map[string]any{
-		"versions": versions,
+		"versions":             versions,
+		"latestApkVersion":     latestVer,
+		"latestApkVersionCode": latestCode,
+		"latestRuntimeVersion": latestRuntime,
 		"apk": map[string]any{
 			"exists":     exists,
 			"sizeBytes":  size,
@@ -597,13 +634,15 @@ func (s *Server) handleAdminAPIListVersions(w http.ResponseWriter, r *http.Reque
 
 func (s *Server) handleAdminAPIPublishVersion(w http.ResponseWriter, r *http.Request) {
 	var req struct {
-		Version      string `json:"version"`
-		DownloadURL  string `json:"downloadUrl"`
-		ReleaseNotes string `json:"releaseNotes"`
-		IsForced     bool   `json:"isForced"`
-		NotifyUsers  *bool  `json:"notifyUsers"`
-		Sha256       string `json:"sha256"`
-		SizeBytes    int64  `json:"sizeBytes"`
+		Version        string `json:"version"`
+		VersionCode    int    `json:"versionCode"`
+		RuntimeVersion string `json:"runtimeVersion"`
+		DownloadURL    string `json:"downloadUrl"`
+		ReleaseNotes   string `json:"releaseNotes"`
+		IsForced       bool   `json:"isForced"`
+		NotifyUsers    *bool  `json:"notifyUsers"`
+		Sha256         string `json:"sha256"`
+		SizeBytes      int64  `json:"sizeBytes"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || strings.TrimSpace(req.Version) == "" {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "version is required"})
@@ -638,11 +677,19 @@ func (s *Server) handleAdminAPIPublishVersion(w http.ResponseWriter, r *http.Req
 		}
 	}
 	ver := strings.TrimSpace(req.Version)
+	verCode := req.VersionCode
+	if verCode < 0 {
+		verCode = 0
+	}
+	rtVer := strings.TrimSpace(req.RuntimeVersion)
+	if rtVer == "" && verCode > 0 {
+		rtVer = fmt.Sprintf("%s-native.%d", ver, verCode)
+	}
 	notes := strings.TrimSpace(req.ReleaseNotes)
 	now := time.Now().UTC().Format(time.RFC3339)
 	res, err := s.DB.Exec(
-		`INSERT INTO app_versions (version, is_forced, release_notes, download_url, sha256, size_bytes, notify_users, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-		ver, forced, notes, dl, sha, sizeBytes, notifyInt, now,
+		`INSERT INTO app_versions (version, version_code, runtime_version, is_forced, release_notes, download_url, sha256, size_bytes, notify_users, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		ver, verCode, rtVer, forced, notes, dl, sha, sizeBytes, notifyInt, now,
 	)
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "failed to publish version"})
@@ -650,14 +697,16 @@ func (s *Server) handleAdminAPIPublishVersion(w http.ResponseWriter, r *http.Req
 	}
 	id, _ := res.LastInsertId()
 	s.broadcastAppUpdate(ver, req.IsForced, notes, dl, sha, sizeBytes, notifyUsers, now)
-	s.logAudit("INFO", "admin.version_publish", fmt.Sprintf("Published v%s (notify=%v)", ver, notifyUsers))
+	s.logAudit("INFO", "admin.version_publish", fmt.Sprintf("Published v%s (runtime=%s, notify=%v)", ver, rtVer, notifyUsers))
 	writeJSON(w, http.StatusCreated, map[string]any{
-		"id":          id,
-		"version":     ver,
-		"sha256":      sha,
-		"sizeBytes":   sizeBytes,
-		"notifyUsers": notifyUsers,
-		"createdAt":   now,
+		"id":             id,
+		"version":        ver,
+		"versionCode":    verCode,
+		"runtimeVersion": rtVer,
+		"sha256":         sha,
+		"sizeBytes":      sizeBytes,
+		"notifyUsers":    notifyUsers,
+		"createdAt":      now,
 	})
 }
 
@@ -746,9 +795,14 @@ func (s *Server) handleAdminAPIGetOta(w http.ResponseWriter, r *http.Request) {
 			return bundles[i].ModifiedAt > bundles[j].ModifiedAt
 		})
 	}
+	latestVer, latestCode, latestRuntime := s.latestApkMeta()
 	writeJSON(w, http.StatusOK, map[string]any{
-		"manifest": manifest,
-		"bundles":  bundles,
+		"manifest":             manifest,
+		"bundles":              bundles,
+		"latestApkVersion":     latestVer,
+		"latestApkVersionCode": latestCode,
+		"latestRuntimeVersion": latestRuntime,
+		"suggestedOtaVersion":  computeSuggestedOtaVersion(latestVer, manifest),
 	})
 }
 
@@ -758,14 +812,25 @@ func (s *Server) handleAdminAPIPublishOta(w http.ResponseWriter, r *http.Request
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid multipart form"})
 		return
 	}
+	latestVer, _, latestRuntime := s.latestApkMeta()
 	version := strings.TrimSpace(r.FormValue("version"))
 	if version == "" {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "version is required"})
-		return
+		var currentManifest *OtaManifest
+		if raw, err := os.ReadFile(otaManifestPath); err == nil {
+			var m OtaManifest
+			if json.Unmarshal(raw, &m) == nil && m.Version != "" {
+				currentManifest = &m
+			}
+		}
+		version = computeSuggestedOtaVersion(latestVer, currentManifest)
 	}
 	runtimeVersion := strings.TrimSpace(r.FormValue("runtimeVersion"))
 	if runtimeVersion == "" {
-		runtimeVersion = "1.0.2-native.4"
+		runtimeVersion = latestRuntime
+	}
+	if runtimeVersion == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "target runtime could not be determined automatically; set a build code on the latest APK or specify runtimeVersion"})
+		return
 	}
 	releaseNotes := strings.TrimSpace(r.FormValue("releaseNotes"))
 	if releaseNotes == "" {
@@ -904,6 +969,55 @@ func (s *Server) handleAdminAPIServerLogs(w http.ResponseWriter, r *http.Request
 			"hub":        s.Hub.Stats(),
 		},
 	})
+}
+
+func (s *Server) resolveWebDistDir() string {
+	candidates := []string{
+		os.Getenv("WEB_DIST_DIR"),
+		"web_dist",
+		filepath.Join("..", "web"),
+		filepath.Join("apps", "web"),
+	}
+	for _, c := range candidates {
+		if c == "" {
+			continue
+		}
+		if info, err := os.Stat(filepath.Join(c, "index.html")); err == nil && !info.IsDir() {
+			return c
+		}
+	}
+	return ""
+}
+
+func (s *Server) handleLandingPage(w http.ResponseWriter, r *http.Request) {
+	dir := s.resolveWebDistDir()
+	if dir == "" {
+		writeJSON(w, http.StatusOK, map[string]string{
+			"service": "beside-server",
+			"status":  "ok",
+			"admin":   "/admin/",
+		})
+		return
+	}
+	http.ServeFile(w, r, filepath.Join(dir, "index.html"))
+}
+
+func (s *Server) handleWebStaticAsset(fileName string) http.HandlerFunc {
+	safeName := filepath.Base(fileName)
+	return func(w http.ResponseWriter, r *http.Request) {
+		dir := s.resolveWebDistDir()
+		if dir == "" {
+			http.NotFound(w, r)
+			return
+		}
+		target := filepath.Join(dir, safeName)
+		if info, err := os.Stat(target); err != nil || info.IsDir() {
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("Cache-Control", "public, max-age=86400")
+		http.ServeFile(w, r, target)
+	}
 }
 
 func (s *Server) resolveAdminDistDir() string {

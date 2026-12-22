@@ -136,6 +136,8 @@ func migrate(db *sql.DB) error {
 		`ALTER TABLE app_versions ADD COLUMN sha256 TEXT NOT NULL DEFAULT '';`,
 		`ALTER TABLE app_versions ADD COLUMN size_bytes INTEGER NOT NULL DEFAULT 0;`,
 		`ALTER TABLE app_versions ADD COLUMN notify_users INTEGER NOT NULL DEFAULT 1;`,
+		`ALTER TABLE app_versions ADD COLUMN version_code INTEGER NOT NULL DEFAULT 0;`,
+		`ALTER TABLE app_versions ADD COLUMN runtime_version TEXT NOT NULL DEFAULT '';`,
 	}
 	for _, s := range alterStmts {
 		_, _ = db.Exec(s)

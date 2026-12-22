@@ -5,7 +5,9 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/beside/server/internal/database"
@@ -307,5 +309,43 @@ func TestLocationValidationOrderingMovementAndSleepIntegrity(t *testing.T) {
 	_ = db.QueryRow(`SELECT COUNT(*) FROM sleep_sessions`).Scan(&remain)
 	if remain != 0 {
 		t.Fatalf("expected 0 sleep_sessions after unpair, got %d", remain)
+	}
+}
+
+func TestLandingPageServed(t *testing.T) {
+	db, err := database.Open(filepath.Join(t.TempDir(), "test.db"))
+	if err != nil {
+		t.Fatalf("open db: %v", err)
+	}
+	defer db.Close()
+
+	webDir := t.TempDir()
+	const marker = "<!doctype html><html><body>Beside Landing</body></html>"
+	if err := os.WriteFile(filepath.Join(webDir, "index.html"), []byte(marker), 0o600); err != nil {
+		t.Fatalf("write index.html: %v", err)
+	}
+	t.Setenv("WEB_DIST_DIR", webDir)
+
+	handler := transport.NewRouter(&transport.Server{
+		DB:          db,
+		Hub:         events.NewHub(),
+		JWTSecret:   "test-secret",
+		AdminSecret: "admin-secret",
+	})
+
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, httptest.NewRequest("GET", "/", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 for landing page, got %d", rec.Code)
+	}
+	if !strings.Contains(rec.Body.String(), "Beside Landing") {
+		t.Fatalf("expected landing page HTML, got %q", rec.Body.String())
+	}
+
+	// Non-root unknown path must not serve landing HTML.
+	miss := httptest.NewRecorder()
+	handler.ServeHTTP(miss, httptest.NewRequest("GET", "/does-not-exist", nil))
+	if miss.Code != http.StatusNotFound {
+		t.Fatalf("expected 404 for unknown path, got %d", miss.Code)
 	}
 }

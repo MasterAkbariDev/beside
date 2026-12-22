@@ -21,7 +21,7 @@ if ! id "$SERVICE_USER" >/dev/null 2>&1; then
 fi
 
 echo "==> Preparing directory layout in $INSTALL_DIR..."
-mkdir -p "$INSTALL_DIR/downloads" "$INSTALL_DIR/ota/bundles" "$INSTALL_DIR/admin_dist"
+mkdir -p "$INSTALL_DIR/downloads" "$INSTALL_DIR/ota/bundles" "$INSTALL_DIR/admin_dist" "$INSTALL_DIR/web_dist"
 
 if [[ -f "$REPO_DIR/apps/server/go.mod" ]]; then
   echo "==> Building Go server binary..."
@@ -37,6 +37,12 @@ if [[ -f "$REPO_DIR/apps/admin/package.json" ]] && command -v npm >/dev/null 2>&
   cp -r "$REPO_DIR/apps/admin/dist/"* "$INSTALL_DIR/admin_dist/"
 fi
 
+if [[ -f "$REPO_DIR/apps/web/index.html" ]]; then
+  echo "==> Installing Landing Page..."
+  rm -rf "${INSTALL_DIR:?}/web_dist/"*
+  cp -r "$REPO_DIR/apps/web/"* "$INSTALL_DIR/web_dist/"
+fi
+
 if [[ ! -f "$INSTALL_DIR/.env" ]]; then
   echo "==> Creating $INSTALL_DIR/.env with freshly generated secrets..."
   JWT_VAL="$(openssl rand -hex 32)"
@@ -46,6 +52,7 @@ PORT=8080
 DB_PATH=$INSTALL_DIR/beside.db
 PUBLIC_BASE_URL=https://YOUR-DOMAIN.example
 ADMIN_DIST_DIR=$INSTALL_DIR/admin_dist
+WEB_DIST_DIR=$INSTALL_DIR/web_dist
 JWT_SECRET=$JWT_VAL
 ADMIN_SECRET=$ADMIN_VAL
 EOF

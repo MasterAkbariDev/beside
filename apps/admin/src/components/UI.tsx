@@ -21,6 +21,44 @@ export function StatusPill({
   );
 }
 
+export function ToggleSwitch({
+  checked,
+  onChange,
+  label,
+  description,
+  tone = 'rose',
+}: {
+  checked: boolean;
+  onChange: (next: boolean) => void;
+  label: string;
+  description?: string;
+  tone?: 'rose' | 'mint' | 'champagne' | 'danger';
+}) {
+  return (
+    <label className="toggle-row">
+      <span style={{ display: 'flex', flexDirection: 'column', gap: 2, minWidth: 0 }}>
+        <span style={{ fontSize: 13, fontWeight: 600, color: 'var(--text-primary)' }}>{label}</span>
+        {description && (
+          <span style={{ fontSize: 11.5, color: 'var(--text-muted)', lineHeight: 1.35 }}>
+            {description}
+          </span>
+        )}
+      </span>
+      <input
+        type="checkbox"
+        role="switch"
+        aria-checked={checked}
+        className="toggle-input"
+        checked={checked}
+        onChange={(e) => onChange(e.target.checked)}
+      />
+      <span className={`toggle-track ${tone}`}>
+        <span className="toggle-thumb" />
+      </span>
+    </label>
+  );
+}
+
 export function KpiCard({
   label,
   value,

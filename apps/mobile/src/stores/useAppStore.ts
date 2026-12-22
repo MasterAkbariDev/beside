@@ -104,11 +104,11 @@ function pushPersistentPartnerBanner(state: {
   const isFa = state.language === 'fa';
   if (!state.isPaired) {
     showPersistentPartnerNotification(
-      isFa ? 'کنارِ هم • در انتظار اتصال همسفر' : 'Beside • Waiting to pair',
-      isFa ? 'برای اتصال همسفر ضربه بزنید' : 'Tap to pair with your partner',
+      isFa ? 'کنارت • آماده اتصال' : 'Beside • Ready to Pair',
+      isFa ? 'برای اتصال با همسفر خود ضربه بزنید' : 'Tap to connect with your partner',
       '—',
       isFa ? 'آماده' : 'Ready',
-      isFa ? 'آفلاین' : 'Unpaired',
+      isFa ? 'آفلاین' : 'Waiting',
       false,
       false,
     ).catch(() => { });

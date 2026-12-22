@@ -37,7 +37,12 @@ export function LoginPage({ onSuccess }: { onSuccess: () => void }) {
     <div className="login-page">
       <form className="login-card" onSubmit={submit}>
         <div className="row" style={{ marginBottom: 18 }}>
-          <div className="brand-mark" style={{ width: 42, height: 42, fontSize: 18 }}>B</div>
+          <img
+            src="/admin/brand-icon.png"
+            alt="Beside"
+            className="brand-mark"
+            style={{ width: 46, height: 46, objectFit: 'cover', border: '1px solid rgba(240,138,157,0.35)' }}
+          />
           <div>
             <h1 style={{ margin: 0, fontSize: 20, fontWeight: 700, letterSpacing: '-0.02em' }}>
               Beside Admin

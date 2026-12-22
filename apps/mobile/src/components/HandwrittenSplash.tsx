@@ -1,47 +1,38 @@
 import React, { useEffect } from 'react';
-import { StyleSheet, Text, View } from 'react-native';
-import Svg, { Circle, Path } from 'react-native-svg';
+import { Image, StyleSheet, Text, View } from 'react-native';
 import Animated, {
   Easing,
   runOnJS,
-  useAnimatedProps,
   useAnimatedStyle,
   useSharedValue,
   withDelay,
   withTiming,
 } from 'react-native-reanimated';
 
-const AnimatedPath = Animated.createAnimatedComponent(Path);
-
 interface HandwrittenSplashProps {
   onFinish: () => void;
 }
 
 /**
- * Custom hand-drawn SVG stroke-dashoffset splash screen (no Lottie/external animation library).
- * Draws a continuous calligraphic heart-path emblem and fades into the app.
+ * Branded splash screen displaying Beside's 3D twin-pin emblem with a gentle
+ * scale-in glow and smooth transition into the main app.
  */
 export function HandwrittenSplash({ onFinish }: HandwrittenSplashProps) {
-  const heartProgress = useSharedValue(1);
-  const routeProgress = useSharedValue(1);
+  const iconScale = useSharedValue(0.84);
+  const iconOpacity = useSharedValue(0);
+  const glowScale = useSharedValue(0.75);
+  const glowOpacity = useSharedValue(0);
   const textOpacity = useSharedValue(0);
   const containerOpacity = useSharedValue(1);
 
   useEffect(() => {
-    heartProgress.value = withTiming(0, {
-      duration: 900,
-      easing: Easing.out(Easing.cubic),
-    });
-    routeProgress.value = withDelay(
-      350,
-      withTiming(0, {
-        duration: 700,
-        easing: Easing.out(Easing.cubic),
-      }),
-    );
-    textOpacity.value = withDelay(550, withTiming(1, { duration: 450 }));
+    iconOpacity.value = withTiming(1, { duration: 480, easing: Easing.out(Easing.cubic) });
+    iconScale.value = withTiming(1, { duration: 680, easing: Easing.out(Easing.back(1.15)) });
+    glowOpacity.value = withDelay(180, withTiming(0.65, { duration: 620 }));
+    glowScale.value = withDelay(180, withTiming(1.12, { duration: 850, easing: Easing.out(Easing.cubic) }));
+    textOpacity.value = withDelay(360, withTiming(1, { duration: 460 }));
     containerOpacity.value = withDelay(
-      1450,
+      1400,
       withTiming(0, { duration: 320 }, (finished) => {
         if (finished) {
           runOnJS(onFinish)();
@@ -52,19 +43,21 @@ export function HandwrittenSplash({ onFinish }: HandwrittenSplashProps) {
       onFinish();
     }, 2200);
     return () => clearTimeout(fallbackTimer);
-  }, [heartProgress, routeProgress, textOpacity, containerOpacity, onFinish]);
+  }, [iconScale, iconOpacity, glowScale, glowOpacity, textOpacity, containerOpacity, onFinish]);
 
-  const heartAnimatedProps = useAnimatedProps(() => ({
-    strokeDashoffset: 360 * heartProgress.value,
+  const iconStyle = useAnimatedStyle(() => ({
+    opacity: iconOpacity.value,
+    transform: [{ scale: iconScale.value }],
   }));
 
-  const routeAnimatedProps = useAnimatedProps(() => ({
-    strokeDashoffset: 180 * routeProgress.value,
+  const glowStyle = useAnimatedStyle(() => ({
+    opacity: glowOpacity.value,
+    transform: [{ scale: glowScale.value }],
   }));
 
   const textStyle = useAnimatedStyle(() => ({
     opacity: textOpacity.value,
-    transform: [{ translateY: (1 - textOpacity.value) * 8 }],
+    transform: [{ translateY: (1 - textOpacity.value) * 10 }],
   }));
 
   const containerStyle = useAnimatedStyle(() => ({
@@ -74,32 +67,16 @@ export function HandwrittenSplash({ onFinish }: HandwrittenSplashProps) {
   return (
     <Animated.View style={[styles.overlay, containerStyle]}>
       <View style={styles.centerBox}>
-        <Svg width={132} height={132} viewBox="0 0 108 108">
-          {/* Left partner path (Sky Blue) */}
-          <AnimatedPath
-            d="M34 62 C26 50, 30 36, 42 35 C49 34, 53 40, 54 45 C54 54, 46 66, 54 75"
-            fill="none"
-            stroke="#8DBAE8"
-            strokeWidth={6}
-            strokeLinecap="round"
-            strokeLinejoin="round"
-            strokeDasharray={360}
-            animatedProps={heartAnimatedProps}
-          />
-          {/* Right partner path (Warm Rose) */}
-          <AnimatedPath
-            d="M74 62 C82 50, 78 36, 66 35 C59 34, 55 40, 54 45 C54 54, 62 66, 54 75"
-            fill="none"
-            stroke="#F08A9D"
-            strokeWidth={6}
-            strokeLinecap="round"
-            strokeLinejoin="round"
-            strokeDasharray={180}
-            animatedProps={routeAnimatedProps}
-          />
-          <Circle cx="34" cy="62" r="4.5" fill="#8DBAE8" />
-          <Circle cx="74" cy="62" r="4.5" fill="#F08A9D" />
-        </Svg>
+        <View style={styles.emblemStage}>
+          <Animated.View style={[styles.glowRing, glowStyle]} />
+          <Animated.View style={[styles.iconFrame, iconStyle]}>
+            <Image
+              source={require('../../assets/icon.png')}
+              style={styles.iconImage}
+              resizeMode="cover"
+            />
+          </Animated.View>
+        </View>
 
         <Animated.View style={[styles.textWrap, textStyle]}>
           <Text style={styles.title}>Beside</Text>
@@ -117,28 +94,58 @@ const styles = StyleSheet.create({
     right: 0,
     top: 0,
     bottom: 0,
-    backgroundColor: '#1B1826',
+    backgroundColor: '#13111C',
     alignItems: 'center',
     justifyContent: 'center',
     zIndex: 999,
   },
   centerBox: {
     alignItems: 'center',
-    gap: 14,
+    gap: 20,
+  },
+  emblemStage: {
+    width: 148,
+    height: 148,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  glowRing: {
+    position: 'absolute',
+    width: 156,
+    height: 156,
+    borderRadius: 78,
+    backgroundColor: 'rgba(240, 138, 157, 0.16)',
+  },
+  iconFrame: {
+    width: 128,
+    height: 128,
+    borderRadius: 32,
+    overflow: 'hidden',
+    borderWidth: 1,
+    borderColor: 'rgba(240, 138, 157, 0.35)',
+    elevation: 16,
+    shadowColor: '#F08A9D',
+    shadowOpacity: 0.35,
+    shadowRadius: 28,
+    shadowOffset: { width: 0, height: 12 },
+  },
+  iconImage: {
+    width: '100%',
+    height: '100%',
   },
   textWrap: {
     alignItems: 'center',
-    gap: 4,
+    gap: 5,
   },
   title: {
-    fontSize: 30,
+    fontSize: 32,
     color: '#F6F2F4',
     fontFamily: 'Inter_700Bold',
-    letterSpacing: 0.6,
+    letterSpacing: -0.4,
   },
   tagline: {
-    fontSize: 13,
-    color: '#F0C987',
+    fontSize: 13.5,
+    color: '#B9AFC2',
     fontFamily: 'Inter_500Medium',
   },
 });

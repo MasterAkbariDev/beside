@@ -72,6 +72,11 @@
       android:name=".tracking.BesideGeofenceReceiver"
       android:process=":tracking"
       android:exported="false"/>
+    <receiver
+      android:name=".tracking.BesideNotificationDismissReceiver"
+      android:process=":tracking"
+      android:enabled="true"
+      android:exported="false"/>
     <provider
       android:name="androidx.core.content.FileProvider"
       android:authorities="${applicationId}.fileprovider"
