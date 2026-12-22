@@ -75,8 +75,17 @@ func VerifyPassword(password, storedHash string) (bool, bool) {
 }
 
 func SignToken(userID, secret string, ttl time.Duration) string {
+	return SignTokenWithSession(userID, "", secret, ttl)
+}
+
+// SignTokenWithSession signs a token embedding an optional session ID ("userID|exp|sid").
+// When sessionID is empty, it emits the legacy 2-field "userID|exp" format.
+func SignTokenWithSession(userID, sessionID, secret string, ttl time.Duration) string {
 	exp := time.Now().Add(ttl).Unix()
 	payload := fmt.Sprintf("%s|%d", userID, exp)
+	if sessionID != "" {
+		payload = fmt.Sprintf("%s|%d|%s", userID, exp, sessionID)
+	}
 	mac := hmac.New(sha256.New, []byte(secret))
 	mac.Write([]byte(payload))
 	sig := base64.RawURLEncoding.EncodeToString(mac.Sum(nil))
@@ -86,35 +95,70 @@ func SignToken(userID, secret string, ttl time.Duration) string {
 // VerifyToken checks the token signature and expiration timestamp.
 // It remains compatible with existing two-field "userID|exp" tokens.
 func VerifyToken(token, secret string) (string, error) {
-	return VerifyTokenAt(token, secret, time.Now())
+	uid, _, err := VerifyTokenSessionAt(token, secret, time.Now())
+	return uid, err
+}
+
+// VerifyTokenSession checks signature and expiration and returns (userID, sessionID).
+// Legacy 2-field tokens return an empty sessionID.
+func VerifyTokenSession(token, secret string) (string, string, error) {
+	return VerifyTokenSessionAt(token, secret, time.Now())
 }
 
 // VerifyTokenAt validates signature and expiration against an explicit clock.
 func VerifyTokenAt(token, secret string, now time.Time) (string, error) {
+	uid, _, err := VerifyTokenSessionAt(token, secret, now)
+	return uid, err
+}
+
+// VerifyTokenSessionAt validates signature, expiration, and optional session ID.
+func VerifyTokenSessionAt(token, secret string, now time.Time) (string, string, error) {
 	parts := strings.Split(token, ".")
 	if len(parts) != 2 {
-		return "", errors.New("invalid token format")
+		return "", "", errors.New("invalid token format")
 	}
 	raw, err := base64.RawURLEncoding.DecodeString(parts[0])
 	if err != nil {
-		return "", err
+		return "", "", err
 	}
 	mac := hmac.New(sha256.New, []byte(secret))
 	mac.Write(raw)
 	expected := base64.RawURLEncoding.EncodeToString(mac.Sum(nil))
 	if !hmac.Equal([]byte(parts[1]), []byte(expected)) {
-		return "", errors.New("invalid signature")
+		return "", "", errors.New("invalid signature")
 	}
 	fields := strings.Split(string(raw), "|")
-	if len(fields) != 2 || fields[0] == "" {
-		return "", errors.New("invalid payload")
+	if (len(fields) != 2 && len(fields) != 3) || fields[0] == "" {
+		return "", "", errors.New("invalid payload")
 	}
 	exp, err := strconv.ParseInt(fields[1], 10, 64)
 	if err != nil || exp <= 0 {
-		return "", errors.New("invalid token expiration")
+		return "", "", errors.New("invalid token expiration")
 	}
 	if now.Unix() > exp {
-		return "", errors.New("token expired")
+		return "", "", errors.New("token expired")
 	}
-	return fields[0], nil
+	sid := ""
+	if len(fields) == 3 {
+		sid = fields[2]
+	}
+	return fields[0], sid, nil
+}
+
+// GenerateOpaqueToken creates a cryptographically random URL-safe token.
+func GenerateOpaqueToken(numBytes int) (string, error) {
+	if numBytes < 16 {
+		numBytes = 24
+	}
+	buf := make([]byte, numBytes)
+	if _, err := rand.Read(buf); err != nil {
+		return "", err
+	}
+	return base64.RawURLEncoding.EncodeToString(buf), nil
+}
+
+// HashOpaqueToken computes a SHA-256 hex digest for storing share/session tokens safely.
+func HashOpaqueToken(raw string) string {
+	sum := sha256.Sum256([]byte(raw))
+	return hex.EncodeToString(sum[:])
 }

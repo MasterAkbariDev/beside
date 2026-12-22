@@ -107,6 +107,16 @@ interface BesideNativeModuleShape {
     notes: string,
     isForced: boolean,
   ) => Promise<boolean>;
+  setTrackingPolicy?: (
+    movingIntervalMs: number,
+    stationaryIntervalMs: number,
+    lowBatteryIntervalMs: number,
+  ) => Promise<boolean>;
+  setWidgetMeta?: (
+    stickyNote: string,
+    togetherState: string,
+    distanceText: string,
+  ) => Promise<boolean>;
 }
 
 const nativeModule: BesideNativeModuleShape | undefined =
@@ -174,6 +184,40 @@ export async function configureNativeBackgroundSync(params: {
     params.trackingProfile,
     params.enabled,
   );
+}
+
+export async function setNativeTrackingPolicy(params: {
+  movingIntervalMs: number;
+  stationaryIntervalMs: number;
+  lowBatteryIntervalMs: number;
+}): Promise<boolean> {
+  if (Platform.OS !== 'android' || !nativeModule?.setTrackingPolicy) return false;
+  try {
+    return await nativeModule.setTrackingPolicy(
+      params.movingIntervalMs,
+      params.stationaryIntervalMs,
+      params.lowBatteryIntervalMs,
+    );
+  } catch {
+    return false;
+  }
+}
+
+export async function setNativeWidgetMeta(params: {
+  stickyNote: string;
+  togetherState: string;
+  distanceText: string;
+}): Promise<boolean> {
+  if (Platform.OS !== 'android' || !nativeModule?.setWidgetMeta) return false;
+  try {
+    return await nativeModule.setWidgetMeta(
+      params.stickyNote,
+      params.togetherState,
+      params.distanceText,
+    );
+  } catch {
+    return false;
+  }
 }
 
 export async function acquireNativeLocation(

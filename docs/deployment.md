@@ -98,6 +98,16 @@ sudo tail -f /opt/beside-server/server.log
 sudo journalctl -u beside-server -n 50 --no-pager
 ```
 
+## Backups (WAL-Safe SQLite Snapshots)
+
+The server provides an authenticated backup endpoint (`POST /admin/api/backup`) that creates a consistent, verified snapshot inside `/opt/beside-server/backups/` using SQLite `VACUUM INTO`, sets mode `0600`, and runs `PRAGMA integrity_check`.
+
+For automated daily backups via cron or a systemd timer on the host, prefer SQLite's online `.backup` or `VACUUM INTO` rather than copying `beside.db` directly while WAL writes are active:
+
+```bash
+sudo -u beside sqlite3 /opt/beside-server/beside.db "VACUUM INTO '/opt/beside-server/backups/beside-$(date -u +%Y%m%d).db';"
+```
+
 ## Publishing a Release APK
 
 1. Sign in to `https://YOUR-DOMAIN.example/admin/` using `ADMIN_SECRET` from `/opt/beside-server/.env`.

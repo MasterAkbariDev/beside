@@ -2,6 +2,14 @@ import { formatDurationMinutes } from '../../utils/format';
 import { ServerLocationItem } from '../../services/apiClient';
 import { AppLanguage } from '../../i18n/translations';
 import { haversineDistanceMeters } from '../location-intelligence/quality';
+import { getDatabase } from '../../database/client';
+import { SqliteExecutor } from '../../database/migrations';
+import {
+  getGeocodeCache,
+  getOsrmRouteCache,
+  setGeocodeCache,
+  setOsrmRouteCache,
+} from '../../database/repository';
 import {
   Coordinates,
   JourneyPoint,
@@ -49,6 +57,16 @@ export async function resolveStreetName(
   const existing = geocodeCache.get(key);
   if (existing) return existing;
   try {
+    const db = (await getDatabase()) as unknown as SqliteExecutor;
+    const persisted = await getGeocodeCache(db, key);
+    if (persisted) {
+      geocodeCache.set(key, persisted);
+      return persisted;
+    }
+  } catch {
+    // Ignore when SQLite unavailable in tests
+  }
+  try {
     await throttleNominatim();
     const url = `https://nominatim.openstreetmap.org/reverse?format=jsonv2&lat=${coords.latitude}&lon=${coords.longitude}&zoom=16&accept-language=${lang}`;
     const res = await fetch(url, {
@@ -73,6 +91,9 @@ export async function resolveStreetName(
     const label = [road, area].filter(Boolean).join(lang === 'fa' ? '، ' : ', ');
     if (label) {
       geocodeCache.set(key, label);
+      getDatabase()
+        .then((db) => setGeocodeCache(db as unknown as SqliteExecutor, key, label))
+        .catch(() => {});
       return label;
     }
     return null;
@@ -99,6 +120,16 @@ async function snapRouteToStreets(
   const cached = osrmRouteCache.get(key);
   if (cached) return cached;
   try {
+    const db = (await getDatabase()) as unknown as SqliteExecutor;
+    const persisted = await getOsrmRouteCache(db, key);
+    if (persisted && persisted.length >= 2) {
+      osrmRouteCache.set(key, persisted);
+      return persisted;
+    }
+  } catch {
+    // Ignore when SQLite unavailable in tests
+  }
+  try {
     const res = await fetch(
       `https://router.project-osrm.org/route/v1/${profile}/${coordsStr}?overview=full&geometries=geojson`,
     );
@@ -113,6 +144,9 @@ async function snapRouteToStreets(
       longitude: lon,
     }));
     osrmRouteCache.set(key, snapped);
+    getDatabase()
+      .then((db) => setOsrmRouteCache(db as unknown as SqliteExecutor, key, snapped))
+      .catch(() => {});
     return snapped;
   } catch {
     return null;

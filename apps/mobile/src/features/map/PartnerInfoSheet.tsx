@@ -14,6 +14,7 @@ import Animated, {
   withSpring,
 } from 'react-native-reanimated';
 import { Gesture, GestureDetector } from 'react-native-gesture-handler';
+import { useRouter } from 'expo-router';
 import {
   Activity,
   Battery,
@@ -21,8 +22,10 @@ import {
   Bike,
   Car,
   Footprints,
+  Heart,
   MapPin,
   Navigation,
+  PauseCircle,
   Radio,
   ShieldAlert,
   Signal,
@@ -44,6 +47,7 @@ import {
   MOVEMENT_FRESH_MS,
 } from '../location-intelligence/quality';
 import { useNow } from '../../hooks/useNow';
+import { translateTogetherState } from '../geofencing/togetherPresence';
 import { formatMovementWithSpeed } from '../device-status/sleepReport';
 import { estimatePartnerContext } from '../device-status/deviceStatusEngine';
 import {
@@ -94,11 +98,18 @@ function MovementIcon({
 
 export function PartnerInfoSheet() {
   const { theme } = useTheme();
+  const router = useRouter();
   const partner = useAppStore((s) => s.partner);
+  const togetherState = useAppStore((s) => s.togetherState);
+  const togetherDistanceMeters = useAppStore((s) => s.togetherDistanceMeters);
   const trackingEnv = useAppStore((s) => s.trackingEnv);
   const language = useAppStore((s) => s.language);
   const isRtl = language === 'fa';
   const nowMs = useNow(1000);
+  const moodActive = Boolean(
+    (partner.moodEmoji || partner.moodText) &&
+      (!partner.moodExpiresAt || Date.parse(partner.moodExpiresAt) > nowMs),
+  );
   const signalLevel = partner.signalStrengthLevel ?? 0;
   const simulatePartnerQuality = useAppStore((s) => s.simulatePartnerQuality);
 
@@ -341,6 +352,97 @@ export function PartnerInfoSheet() {
             >
               {partner.location.suspiciousReason}
             </Text>
+          </View>
+        ) : null}
+
+        {/* Partner Mood, Together Status & Transparent Sharing Pause Chips */}
+        {(moodActive || togetherState !== 'unknown' || partner.trackingStatus === 'sharing_paused' || partner.privacyMode === 'bubble') ? (
+          <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginBottom: 8 }}>
+            {partner.trackingStatus === 'sharing_paused' ? (
+              <View
+                style={[
+                  styles.etaCard,
+                  {
+                    paddingVertical: 6,
+                    paddingHorizontal: 10,
+                    backgroundColor: theme.colors.warningSubtle,
+                    borderColor: theme.colors.warning,
+                    borderRadius: 999,
+                  },
+                ]}
+              >
+                <PauseCircle size={13} color={theme.colors.warning} />
+                <Text style={{ fontSize: 12, fontWeight: '600', color: theme.colors.warning }}>
+                  {isRtl ? 'اشتراک موقتاً متوقف است' : 'Sharing paused'}
+                </Text>
+              </View>
+            ) : null}
+            {partner.privacyMode === 'bubble' ? (
+              <View
+                style={[
+                  styles.etaCard,
+                  {
+                    paddingVertical: 6,
+                    paddingHorizontal: 10,
+                    backgroundColor: theme.colors.elevatedSurface,
+                    borderColor: theme.colors.border,
+                    borderRadius: 999,
+                  },
+                ]}
+              >
+                <Text style={{ fontSize: 12, fontWeight: '600', color: theme.colors.secondaryText }}>
+                  {isRtl ? 'محدوده تقریبی' : 'Approximate area'}
+                </Text>
+              </View>
+            ) : null}
+            {togetherState !== 'unknown' ? (
+              <Pressable
+                onPress={() => router.push('/couple')}
+                style={[
+                  styles.etaCard,
+                  {
+                    paddingVertical: 6,
+                    paddingHorizontal: 10,
+                    backgroundColor:
+                      togetherState === 'together'
+                        ? theme.colors.accentSubtle
+                        : theme.colors.elevatedSurface,
+                    borderColor:
+                      togetherState === 'together'
+                        ? theme.colors.primaryAccent
+                        : theme.colors.border,
+                    borderRadius: 999,
+                  },
+                ]}
+              >
+                <Heart size={13} color={theme.colors.primaryAccent} />
+                <Text style={{ fontSize: 12, fontWeight: '600', color: theme.colors.primaryText }}>
+                  {translateTogetherState(togetherState, language)}
+                  {togetherDistanceMeters !== null
+                    ? ` • ${togetherDistanceMeters < 1000 ? `${togetherDistanceMeters} m` : `${(togetherDistanceMeters / 1000).toFixed(1)} km`}`
+                    : ''}
+                </Text>
+              </Pressable>
+            ) : null}
+            {moodActive ? (
+              <Pressable
+                onPress={() => router.push('/couple')}
+                style={[
+                  styles.etaCard,
+                  {
+                    paddingVertical: 6,
+                    paddingHorizontal: 10,
+                    backgroundColor: theme.colors.elevatedSurface,
+                    borderColor: theme.colors.border,
+                    borderRadius: 999,
+                  },
+                ]}
+              >
+                <Text style={{ fontSize: 12, fontWeight: '600', color: theme.colors.primaryText }}>
+                  {[partner.moodEmoji, partner.moodText].filter(Boolean).join(' ')}
+                </Text>
+              </Pressable>
+            ) : null}
           </View>
         ) : null}
 

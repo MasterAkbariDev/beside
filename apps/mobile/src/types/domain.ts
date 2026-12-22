@@ -9,6 +9,7 @@ export type LocationPresentationState =
 
 export type TrackingAvailabilityStatus =
   | 'sharing_active'
+  | 'sharing_paused'
   | 'permission_revoked'
   | 'precise_unavailable'
   | 'location_services_disabled'
@@ -114,6 +115,10 @@ export interface PartnerProfile {
     | 'driving'
     | 'unknown';
   trackingStatus: TrackingAvailabilityStatus;
+  privacyMode?: 'exact' | 'bubble';
+  moodEmoji?: string;
+  moodText?: string;
+  moodExpiresAt?: string;
   etaMinutes: number | null;
   etaDistanceKm: number | null;
   etaDestinationName: string | null;

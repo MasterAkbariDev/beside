@@ -834,6 +834,46 @@ class BesideTrackingModule(
   }
 
   @ReactMethod
+  fun setTrackingPolicy(
+    movingIntervalMs: Double,
+    stationaryIntervalMs: Double,
+    lowBatteryIntervalMs: Double,
+    promise: Promise
+  ) {
+    try {
+      BesideBackgroundPrefs.saveTrackingPolicy(
+        reactApplicationContext,
+        movingIntervalMs.toLong(),
+        stationaryIntervalMs.toLong(),
+        lowBatteryIntervalMs.toLong()
+      )
+      promise.resolve(true)
+    } catch (_: Exception) {
+      promise.resolve(false)
+    }
+  }
+
+  @ReactMethod
+  fun setWidgetMeta(
+    stickyNote: String,
+    togetherState: String,
+    distanceText: String,
+    promise: Promise
+  ) {
+    try {
+      BesideBackgroundPrefs.saveWidgetMeta(
+        reactApplicationContext,
+        stickyNote,
+        togetherState,
+        distanceText
+      )
+      promise.resolve(true)
+    } catch (_: Exception) {
+      promise.resolve(false)
+    }
+  }
+
+  @ReactMethod
   fun addListener(eventName: String) {
     // Required for NativeEventEmitter / DeviceEventEmitter compatibility
   }

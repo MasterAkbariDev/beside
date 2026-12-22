@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/beside/server/internal/auth"
+	"github.com/beside/server/internal/database"
 )
 
 func (s *Server) withAdminAPI(next http.HandlerFunc) http.HandlerFunc {
@@ -61,6 +62,7 @@ func (s *Server) registerAdminAPIRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /admin/api/logs/audit", s.withAdminAPI(s.handleAdminAPIAuditLogs))
 	mux.HandleFunc("GET /admin/api/logs/server", s.withAdminAPI(s.handleAdminAPIServerLogs))
 	mux.HandleFunc("GET /admin/api/settings", s.withAdminAPI(s.handleAdminAPISettings))
+	mux.HandleFunc("POST /admin/api/backup", s.withAdminAPI(s.handleAdminAPIBackup))
 }
 
 func (s *Server) handleAdminAPILogin(w http.ResponseWriter, r *http.Request) {
@@ -452,8 +454,10 @@ func (s *Server) handleAdminAPIDeleteUser(w http.ResponseWriter, r *http.Request
 			_, _ = tx.Exec(`DELETE FROM messages WHERE pair_id = ?`, pid)
 			_, _ = tx.Exec(`DELETE FROM places WHERE pair_id = ?`, pid)
 			_, _ = tx.Exec(`DELETE FROM sleep_sessions WHERE pair_id = ?`, pid)
+			s.deletePairExtrasTx(tx, pid)
 		}
 	}
+	s.deleteUserExtrasTx(tx, uid)
 	_, _ = tx.Exec(`DELETE FROM pairs WHERE user_a = ? OR user_b = ?`, uid, uid)
 	_, _ = tx.Exec(`DELETE FROM users WHERE id = ?`, uid)
 	if err := tx.Commit(); err != nil {
@@ -510,6 +514,7 @@ func (s *Server) handleAdminAPIDeletePair(w http.ResponseWriter, r *http.Request
 	_, _ = tx.Exec(`DELETE FROM messages WHERE pair_id = ?`, pid)
 	_, _ = tx.Exec(`DELETE FROM places WHERE pair_id = ?`, pid)
 	_, _ = tx.Exec(`DELETE FROM sleep_sessions WHERE pair_id = ?`, pid)
+	s.deletePairExtrasTx(tx, pid)
 	_, _ = tx.Exec(`DELETE FROM pairs WHERE id = ?`, pid)
 	if err := tx.Commit(); err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "delete failed"})
@@ -1070,5 +1075,20 @@ func (s *Server) handleAdminAPISettings(w http.ResponseWriter, r *http.Request) 
 			"downloadsBytes":  dirSizeBytes("downloads"),
 			"otaBundlesBytes": dirSizeBytes(otaBundlesDir),
 		},
+	})
+}
+
+func (s *Server) handleAdminAPIBackup(w http.ResponseWriter, r *http.Request) {
+	dest, size, err := database.BackupSQLite(s.DB, "backups")
+	if err != nil {
+		s.logAudit("ERROR", "admin.backup_failed", err.Error())
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "backup failed"})
+		return
+	}
+	s.logAudit("INFO", "admin.backup", fmt.Sprintf("Created verified snapshot %s (%d bytes)", filepath.Base(dest), size))
+	writeJSON(w, http.StatusOK, map[string]any{
+		"file":      filepath.Base(dest),
+		"sizeBytes": size,
+		"createdAt": time.Now().UTC().Format(time.RFC3339),
 	})
 }

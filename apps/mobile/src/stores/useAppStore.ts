@@ -25,6 +25,7 @@ import {
   clearUserData,
   deletePlace,
   deleteQueuedLocations,
+  getLocationQueueStats,
   insertLocationPoint,
   insertPartnerMessage,
   listMapPackages,
@@ -36,6 +37,7 @@ import {
   loadPreferences,
   markAllNotificationsRead,
   markNotificationRead,
+  markQueuedLocationsFailed,
   pruneExpiredLocationPoints,
   savePreferences,
   seedInitialDataIfEmpty,
@@ -50,6 +52,14 @@ import {
 } from '../features/smart-offline/offlineManager';
 import { syncNativeGeofences } from '../features/geofencing/nativeGeofencing';
 import { evaluatePartnerPresence, PartnerPresenceState } from '../features/geofencing/partnerPresence';
+import {
+  evaluateTogetherPresence,
+  isWithinQuietHours,
+  TogetherPresenceSnapshot,
+  TogetherState,
+  translateTogetherState,
+} from '../features/geofencing/togetherPresence';
+import { evaluateTrackingPolicy } from '../features/tracking/policy';
 import { AppLanguage, translateMovementStatus } from '../i18n/translations';
 import { PARTNER_ONLINE_WINDOW_MS } from '../features/device-status/timing';
 import { TrackingEngine } from '../features/tracking/engine/TrackingEngine';
@@ -64,12 +74,19 @@ import {
   requestAndroidLocationPermissions,
   requestNotificationPermission,
   sendPartnerEventNotification,
+  setNativeTrackingPolicy,
+  setNativeWidgetMeta,
   showNativeUpdateNotification,
   showPersistentPartnerNotification,
 } from '../features/tracking/providers/nativeBridge';
 import {
   apiGetHistory,
   apiGetPairingStatus,
+  apiGetPrivacySettings,
+  apiGetProximity,
+  apiGetStickyNote,
+  apiListChecklist,
+  apiListCountdowns,
   apiListMessages,
   apiListSleep,
   apiRefreshToken,
@@ -78,6 +95,9 @@ import {
   apiUnpair,
   apiUpdateProfile,
   apiUpdateStatus,
+  ChecklistItem,
+  CountdownItem,
+  StickyNoteData,
 } from '../services/apiClient';
 import { formatCompactTime, formatLocalDateKey } from '../utils/format';
 import { compareSemVer } from '../utils/semver';
@@ -220,7 +240,98 @@ function updatePartnerPresence(location: {
   };
   useAppStore.setState((s) => ({ alerts: [alert, ...s.alerts] }));
   getDatabase().then((db) => upsertNotification(db as unknown as SqliteExecutor, alert)).catch(() => { });
-  if (!isNativeTrackingAvailable()) sendPartnerEventNotification(title, body).catch(() => { });
+  const quiet = isWithinQuietHours(state.quietStart, state.quietEnd);
+  if (!isNativeTrackingAvailable() && !quiet) sendPartnerEventNotification(title, body).catch(() => { });
+}
+
+let togetherPresenceState: TogetherPresenceSnapshot | null = null;
+
+function notifyIfNotQuiet(title: string, body: string) {
+  const st = useAppStore.getState();
+  if (!isWithinQuietHours(st.quietStart, st.quietEnd)) {
+    sendPartnerEventNotification(title, body).catch(() => { });
+  }
+}
+
+function updateTogetherAndWidget() {
+  const st = useAppStore.getState();
+  const res = evaluateTogetherPresence({
+    previous: togetherPresenceState,
+    selfLocation: st.selfLocation,
+    partnerLocation: st.partner.location,
+    partnerOnline: st.partner.isOnline,
+    partnerSharingPaused: st.partner.trackingStatus === 'sharing_paused',
+    proximityRadiusMeters: st.proximityRadiusMeters,
+    nowMs: Date.now(),
+  });
+  togetherPresenceState = res.snapshot;
+  useAppStore.setState({
+    togetherState: res.snapshot.state,
+    togetherDistanceMeters: res.snapshot.distanceMeters,
+  });
+  const distText = res.snapshot.distanceMeters !== null
+    ? res.snapshot.distanceMeters < 1000
+      ? `${res.snapshot.distanceMeters} m`
+      : `${(res.snapshot.distanceMeters / 1000).toFixed(1)} km`
+    : '';
+  setNativeWidgetMeta({
+    stickyNote: st.stickyNote?.text ?? '',
+    togetherState: translateTogetherState(res.snapshot.state, st.language),
+    distanceText: distText,
+  }).catch(() => { });
+  if (res.proximityAlertFired && st.proximityEnabled && st.isPaired) {
+    const isFa = st.language === 'fa';
+    const title = isFa
+      ? `${st.partner.name} نزدیک شماست`
+      : `${st.partner.name} is nearby`;
+    const body = isFa
+      ? `فاصله شما حدود ${distText || `${st.proximityRadiusMeters} m`} است.`
+      : `Within your ${st.proximityRadiusMeters} m proximity circle.`;
+    const alert: PairAlert = {
+      id: `alert-prox-${Date.now()}`,
+      category: 'geofence',
+      title,
+      description: body,
+      timestamp: new Date().toISOString(),
+      isRead: false,
+      severity: 'info',
+    };
+    useAppStore.setState((s) => ({ alerts: [alert, ...s.alerts] }));
+    getDatabase().then((db) => upsertNotification(db as unknown as SqliteExecutor, alert)).catch(() => { });
+    notifyIfNotQuiet(title, body);
+  }
+}
+
+function pushPolicyIntervals(profile: TrackingProfile) {
+  const moving = evaluateTrackingPolicy({
+    profile,
+    isMoving: true,
+    batteryPercent: 80,
+    isCharging: false,
+    isOnline: true,
+    nearGeofence: false,
+  });
+  const stationary = evaluateTrackingPolicy({
+    profile,
+    isMoving: false,
+    batteryPercent: 80,
+    isCharging: false,
+    isOnline: true,
+    nearGeofence: false,
+  });
+  const lowBat = evaluateTrackingPolicy({
+    profile,
+    isMoving: true,
+    batteryPercent: 15,
+    isCharging: false,
+    isOnline: true,
+    nearGeofence: false,
+  });
+  setNativeTrackingPolicy({
+    movingIntervalMs: moving.targetIntervalSec * 1000,
+    stationaryIntervalMs: stationary.targetIntervalSec * 1000,
+    lowBatteryIntervalMs: lowBat.targetIntervalSec * 1000,
+  }).catch(() => { });
 }
 
 function syncNativeBackgroundConfig(state: {
@@ -265,6 +376,7 @@ function syncNativeBackgroundConfig(state: {
     trackingProfile: state.trackingProfile,
     enabled: true,
   }).catch(() => { });
+  pushPolicyIntervals(state.trackingProfile);
 }
 
 function isDuplicateSavedPlace(
@@ -321,6 +433,37 @@ interface AppState {
   foregroundTrackingActive: boolean;
   partnerStatusPopup: string | null;
   dismissPartnerStatusPopup: () => void;
+
+  togetherState: TogetherState;
+  togetherDistanceMeters: number | null;
+  privacyMode: 'exact' | 'bubble';
+  privacyRadiusM: number;
+  quietStart: string;
+  quietEnd: string;
+  sharingPaused: boolean;
+  proximityEnabled: boolean;
+  proximityRadiusMeters: number;
+  stickyNote: StickyNoteData | null;
+  countdowns: CountdownItem[];
+  checklist: ChecklistItem[];
+  lastSuccessfulSyncAt: string | null;
+  lastSyncError: string | null;
+  pendingQueueCount: number;
+  oldestQueuedAt: string | null;
+  setPrivacyLocal: (patch: {
+    privacyMode?: 'exact' | 'bubble';
+    privacyRadiusM?: number;
+    quietStart?: string;
+    quietEnd?: string;
+    sharingPaused?: boolean;
+  }) => void;
+  setProximityLocal: (patch: { enabled?: boolean; radiusMeters?: number }) => void;
+  setCoupleHubData: (patch: {
+    stickyNote?: StickyNoteData | null;
+    countdowns?: CountdownItem[];
+    checklist?: ChecklistItem[];
+  }) => void;
+  refreshCoupleHub: () => Promise<void>;
 
   setLanguage: (lang: AppLanguage) => void;
   setAuthSession: (session: {
@@ -545,6 +688,69 @@ export const useAppStore = create<AppState>((set, get) => ({
   partnerStatusPopup: null,
   dismissPartnerStatusPopup: () => set({ partnerStatusPopup: null }),
 
+  togetherState: 'unknown',
+  togetherDistanceMeters: null,
+  privacyMode: 'exact',
+  privacyRadiusM: 1500,
+  quietStart: '',
+  quietEnd: '',
+  sharingPaused: false,
+  proximityEnabled: true,
+  proximityRadiusMeters: 500,
+  stickyNote: null,
+  countdowns: [],
+  checklist: [],
+  lastSuccessfulSyncAt: null,
+  lastSyncError: null,
+  pendingQueueCount: 0,
+  oldestQueuedAt: null,
+  setPrivacyLocal: (patch) => set((s) => ({ ...s, ...patch })),
+  setProximityLocal: (patch) =>
+    set((s) => ({
+      proximityEnabled: patch.enabled ?? s.proximityEnabled,
+      proximityRadiusMeters: patch.radiusMeters ?? s.proximityRadiusMeters,
+    })),
+  setCoupleHubData: (patch) => {
+    set((s) => ({ ...s, ...patch }));
+    if (patch.stickyNote !== undefined) {
+      updateTogetherAndWidget();
+    }
+  },
+  refreshCoupleHub: async () => {
+    const st = get();
+    if (!st.isAuthenticated || !st.authAccessToken || !st.serverBaseUrl) return;
+    try {
+      const [priv, prox, note, cds, chk] = await Promise.all([
+        apiGetPrivacySettings(st.serverBaseUrl, st.authAccessToken),
+        apiGetProximity(st.serverBaseUrl, st.authAccessToken),
+        st.isPaired ? apiGetStickyNote(st.serverBaseUrl, st.authAccessToken) : Promise.resolve(null),
+        st.isPaired ? apiListCountdowns(st.serverBaseUrl, st.authAccessToken) : Promise.resolve([]),
+        st.isPaired ? apiListChecklist(st.serverBaseUrl, st.authAccessToken) : Promise.resolve([]),
+      ]);
+      if (priv) {
+        set({
+          privacyMode: priv.privacyMode,
+          privacyRadiusM: priv.privacyRadiusM,
+          quietStart: priv.quietStart,
+          quietEnd: priv.quietEnd,
+          sharingPaused: priv.sharingPaused,
+        });
+      }
+      if (prox) {
+        set({
+          proximityEnabled: prox.enabled,
+          proximityRadiusMeters: prox.radiusMeters,
+        });
+      }
+      if (st.isPaired) {
+        set({ stickyNote: note, countdowns: cds, checklist: chk });
+      }
+      updateTogetherAndWidget();
+    } catch {
+      // Ignore transient offline error
+    }
+  },
+
   setLanguage: (language) => {
     set({ language });
     pushPersistentPartnerBanner(get());
@@ -564,6 +770,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       if (partnerActivityExpiry) clearTimeout(partnerActivityExpiry);
       timelineEnrichGen += 1;
       partnerPresenceState = null;
+      togetherPresenceState = null;
       set({
         isPaired: false,
         partner: EMPTY_PARTNER,
@@ -578,6 +785,19 @@ export const useAppStore = create<AppState>((set, get) => ({
         viewingPartnerActivity: false,
         partnerStatusPopup: null,
         diagnostics: EMPTY_DIAGNOSTICS,
+        togetherState: 'unknown',
+        togetherDistanceMeters: null,
+        stickyNote: null,
+        countdowns: [],
+        checklist: [],
+        privacyMode: 'exact',
+        sharingPaused: false,
+        quietStart: '',
+        quietEnd: '',
+        lastSuccessfulSyncAt: null,
+        lastSyncError: null,
+        pendingQueueCount: 0,
+        oldestQueuedAt: null,
       });
       try {
         const db = (await getDatabase()) as unknown as SqliteExecutor;
@@ -612,6 +832,7 @@ export const useAppStore = create<AppState>((set, get) => ({
     if (partnerActivityExpiry) clearTimeout(partnerActivityExpiry);
     timelineEnrichGen += 1;
     partnerPresenceState = null;
+    togetherPresenceState = null;
     set({
       isAuthenticated: false,
       authUserId: null,
@@ -631,6 +852,19 @@ export const useAppStore = create<AppState>((set, get) => ({
       viewingPartnerActivity: false,
       partnerStatusPopup: null,
       diagnostics: EMPTY_DIAGNOSTICS,
+      togetherState: 'unknown',
+      togetherDistanceMeters: null,
+      stickyNote: null,
+      countdowns: [],
+      checklist: [],
+      privacyMode: 'exact',
+      sharingPaused: false,
+      quietStart: '',
+      quietEnd: '',
+      lastSuccessfulSyncAt: null,
+      lastSyncError: null,
+      pendingQueueCount: 0,
+      oldestQueuedAt: null,
     });
     try {
       await Promise.all([
@@ -710,6 +944,7 @@ export const useAppStore = create<AppState>((set, get) => ({
     }
     timelineEnrichGen += 1;
     partnerPresenceState = null;
+    togetherPresenceState = null;
     set({
       isPaired: false,
       partner: EMPTY_PARTNER,
@@ -721,6 +956,11 @@ export const useAppStore = create<AppState>((set, get) => ({
       sleepSessions: [],
       unreadChatCount: 0,
       partnerStatusPopup: null,
+      togetherState: 'unknown',
+      togetherDistanceMeters: null,
+      stickyNote: null,
+      countdowns: [],
+      checklist: [],
     });
     getDatabase()
       .then((db) => clearUserData(db as unknown as SqliteExecutor))
@@ -793,6 +1033,111 @@ export const useAppStore = create<AppState>((set, get) => ({
   handleSseEvent: (rawData) => {
     const state = get();
     const isFa = state.language === 'fa';
+    if (rawData.startsWith('partner_mood:')) {
+      try {
+        const m = JSON.parse(rawData.slice('partner_mood:'.length)) as {
+          userId?: string;
+          emoji?: string;
+          text?: string;
+          expiresAt?: string;
+        };
+        if (m.userId && m.userId !== state.authUserId) {
+          set((s) => ({
+            partner: {
+              ...s.partner,
+              moodEmoji: m.emoji ?? '',
+              moodText: m.text ?? '',
+              moodExpiresAt: m.expiresAt ?? '',
+            },
+          }));
+        }
+      } catch { }
+      return;
+    }
+    if (rawData.startsWith('partner_poke:')) {
+      try {
+        const pk = JSON.parse(rawData.slice('partner_poke:'.length)) as {
+          id?: string;
+          senderId?: string;
+          senderName?: string;
+          message?: string;
+          createdAt?: string;
+        };
+        if (pk.senderId && pk.senderId !== state.authUserId) {
+          const title = isFa
+            ? `${pk.senderName || state.partner.name} به یاد شماست`
+            : `${pk.senderName || state.partner.name} nudged you`;
+          const desc = pk.message || (isFa ? 'دلم برات تنگ شده' : 'Thinking of you');
+          const alert: PairAlert = {
+            id: pk.id || `alert-poke-${Date.now()}`,
+            category: 'check_in',
+            title,
+            description: desc,
+            timestamp: pk.createdAt || new Date().toISOString(),
+            isRead: false,
+            severity: 'info',
+          };
+          set((s) => ({ alerts: [alert, ...s.alerts], partnerStatusPopup: `${title}: ${desc}` }));
+          getDatabase().then((db) => upsertNotification(db as unknown as SqliteExecutor, alert)).catch(() => { });
+          notifyIfNotQuiet(title, desc);
+        }
+      } catch { }
+      return;
+    }
+    if (rawData.startsWith('sticky_note:')) {
+      try {
+        const note = JSON.parse(rawData.slice('sticky_note:'.length)) as StickyNoteData;
+        set({ stickyNote: note });
+        updateTogetherAndWidget();
+      } catch { }
+      return;
+    }
+    if (rawData.startsWith('countdowns_updated:')) {
+      if (state.authAccessToken && state.serverBaseUrl) {
+        apiListCountdowns(state.serverBaseUrl, state.authAccessToken)
+          .then((countdowns) => set({ countdowns }))
+          .catch(() => { });
+      }
+      return;
+    }
+    if (rawData.startsWith('checklist_updated:')) {
+      if (state.authAccessToken && state.serverBaseUrl) {
+        apiListChecklist(state.serverBaseUrl, state.authAccessToken)
+          .then((checklist) => set({ checklist }))
+          .catch(() => { });
+      }
+      return;
+    }
+    if (rawData.startsWith('partner_battery_low:')) {
+      try {
+        const bat = JSON.parse(rawData.slice('partner_battery_low:'.length)) as {
+          userId?: string;
+          batteryPercent?: number;
+          recordedAt?: string;
+        };
+        if (bat.userId && bat.userId !== state.authUserId && typeof bat.batteryPercent === 'number') {
+          const title = isFa
+            ? `شارژ گوشی ${state.partner.name} کم است (${bat.batteryPercent}%)`
+            : `${state.partner.name}'s battery is low (${bat.batteryPercent}%)`;
+          const desc = isFa
+            ? 'ممکن است به زودی گوشی خاموش شود.'
+            : 'Let them know before their phone turns off.';
+          const alert: PairAlert = {
+            id: `alert-bat-${Date.now()}`,
+            category: 'battery',
+            title,
+            description: desc,
+            timestamp: bat.recordedAt || new Date().toISOString(),
+            isRead: false,
+            severity: 'warning',
+          };
+          set((s) => ({ alerts: [alert, ...s.alerts] }));
+          getDatabase().then((db) => upsertNotification(db as unknown as SqliteExecutor, alert)).catch(() => { });
+          notifyIfNotQuiet(title, desc);
+        }
+      } catch { }
+      return;
+    }
     if (rawData.startsWith('app_update:')) {
       try {
         const upd = JSON.parse(rawData.slice('app_update:'.length)) as {
@@ -892,7 +1237,7 @@ export const useAppStore = create<AppState>((set, get) => ({
             .then((db) => insertPartnerMessage(db as unknown as SqliteExecutor, msg))
             .catch(() => { });
           const senderName = get().partner.name || (isFa ? 'همسفر' : 'Partner');
-          sendPartnerEventNotification(senderName, msg.text).catch(() => { });
+          notifyIfNotQuiet(senderName, msg.text);
         }
       } catch {
         // Ignore non-JSON SSE message
@@ -1005,6 +1350,7 @@ export const useAppStore = create<AppState>((set, get) => ({
               },
             },
           }));
+          updateTogetherAndWidget();
           pushPersistentPartnerBanner(get());
         }
       } catch {
@@ -1100,6 +1446,9 @@ export const useAppStore = create<AppState>((set, get) => ({
             } else if (nextStatus === 'permission_revoked') {
               title = isFa ? `${pName} دسترسی موقعیت را لغو کرد` : `${pName} revoked location permission`;
               desc = isFa ? 'برنامه دیگر به موقعیت مکانی دسترسی ندارد.' : 'Beside no longer has permission to access location.';
+            } else if (nextStatus === 'sharing_paused') {
+              title = isFa ? `${pName} اشتراک موقعیت را موقتاً متوقف کرد` : `${pName} paused location sharing`;
+              desc = isFa ? 'موقعیت زنده تا فعال‌سازی مجدد پنهان است.' : 'Live location is hidden until sharing resumes.';
             } else if (nextStatus === 'sharing_active' && prevStatus !== 'sharing_active') {
               title = isFa ? `${pName} اشتراک موقعیت را فعال کرد` : `${pName} resumed location sharing`;
               desc = isFa ? 'موقعیت زنده دوباره در دسترس است.' : 'Live location updates are active again.';
@@ -1121,7 +1470,7 @@ export const useAppStore = create<AppState>((set, get) => ({
               getDatabase()
                 .then((db) => upsertNotification(db as unknown as SqliteExecutor, alert))
                 .catch(() => { });
-              sendPartnerEventNotification(title, desc).catch(() => { });
+              notifyIfNotQuiet(title, desc);
             }
           }
           pushPersistentPartnerBanner(get());
@@ -1172,6 +1521,11 @@ export const useAppStore = create<AppState>((set, get) => ({
               .join('')
               .slice(0, 2) || 'ME';
           set((s) => ({
+            privacyMode: pairing.self!.privacyMode ?? s.privacyMode,
+            privacyRadiusM: pairing.self!.privacyRadiusM ?? s.privacyRadiusM,
+            quietStart: pairing.self!.quietStart ?? s.quietStart,
+            quietEnd: pairing.self!.quietEnd ?? s.quietEnd,
+            sharingPaused: pairing.self!.trackingStatus === 'sharing_paused',
             selfProfile: {
               ...s.selfProfile,
               name: pairing.self!.name,
@@ -1225,16 +1579,22 @@ export const useAppStore = create<AppState>((set, get) => ({
                   : 'unknown',
               isOnline: partnerIsOnline,
               trackingStatus: partnerTrackingStatus,
+              privacyMode: p.privacyMode ?? s.partner.privacyMode,
+              moodEmoji: p.moodEmoji ?? '',
+              moodText: p.moodText ?? '',
+              moodExpiresAt: p.moodExpiresAt ?? '',
               lastSeenAt: p.lastSeenAt || s.partner.lastSeenAt,
               lastUpdatedAt: s.partner.location.timestamp || s.partner.lastUpdatedAt,
             },
           }));
+          set({ lastSuccessfulSyncAt: new Date().toISOString(), lastSyncError: null });
+          updateTogetherAndWidget();
         } else if (!pairing.isPaired && get().isPaired) {
           set({ isPaired: false, partner: EMPTY_PARTNER });
         }
       }
-    } catch {
-      // Ignore transient network errors
+    } catch (err) {
+      set({ lastSyncError: err instanceof Error ? err.message : 'Sync unreachable' });
     }
 
     // 1. Upload any unsynced self messages (read latest state after awaits)
@@ -1284,7 +1644,7 @@ export const useAppStore = create<AppState>((set, get) => ({
           }
           const latest = mapped[mapped.length - 1];
           const senderName = get().partner.name || (isFa ? 'همسفر' : 'Partner');
-          sendPartnerEventNotification(senderName, latest.text).catch(() => { });
+          notifyIfNotQuiet(senderName, latest.text);
         }
       }
     } catch {
@@ -1397,9 +1757,14 @@ export const useAppStore = create<AppState>((set, get) => ({
       // Ignore transient network errors
     }
 
-    // 4. Drain offline location queue (only delete after confirmed HTTP success)
+    // 4. Drain offline location queue with exponential backoff + backfill safety
     try {
       const db = (await getDatabase()) as unknown as SqliteExecutor;
+      const qStats = await getLocationQueueStats(db);
+      set({
+        pendingQueueCount: qStats.count,
+        oldestQueuedAt: qStats.oldestCreatedAt,
+      });
       const queued = await listPendingLocationQueue(db, 25);
       if (queued.length > 0 && get().isPaired) {
         const samplesToSend: {
@@ -1410,8 +1775,9 @@ export const useAppStore = create<AppState>((set, get) => ({
           speedMps: number | null;
           confidence: string;
           recordedAt: string;
+          isBackfill?: boolean;
         }[] = [];
-        const queuedIds: string[] = [];
+        const queuedRows: { id: string; attempts: number }[] = [];
         for (const row of queued) {
           try {
             const sample = JSON.parse(row.payload_json) as LocationSample;
@@ -1424,8 +1790,9 @@ export const useAppStore = create<AppState>((set, get) => ({
                 speedMps: sample.speedMps,
                 confidence: sample.confidence,
                 recordedAt: sample.timestamp,
+                isBackfill: true,
               });
-              queuedIds.push(row.id);
+              queuedRows.push({ id: row.id, attempts: row.attempts });
             } else {
               await deleteQueuedLocations(db, [row.id]);
             }
@@ -1440,16 +1807,27 @@ export const useAppStore = create<AppState>((set, get) => ({
             isCharging: env?.isCharging ?? false,
             networkType: env?.networkType ?? 'offline',
             movementStatus: 'unknown',
+            isBackfill: true,
             samples: samplesToSend,
           }).catch(() => false);
           if (ok) {
-            await deleteQueuedLocations(db, queuedIds);
+            await deleteQueuedLocations(db, queuedRows.map((r) => r.id));
+            const nextStats = await getLocationQueueStats(db);
+            set({
+              pendingQueueCount: nextStats.count,
+              oldestQueuedAt: nextStats.oldestCreatedAt,
+            });
+          } else {
+            await markQueuedLocationsFailed(db, queuedRows);
           }
         }
       }
     } catch {
       // Ignore if SQLite unavailable in unit tests
     }
+
+    // 4b. Opportunistically refresh couple hub metadata
+    get().refreshCoupleHub().catch(() => { });
 
     // 5. Fetch real sleep sessions for self & partner
     try {

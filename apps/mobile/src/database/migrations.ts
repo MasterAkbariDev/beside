@@ -2,6 +2,7 @@ import {
   SCHEMA_V1_STATEMENTS,
   SCHEMA_V2_STATEMENTS,
   SCHEMA_V3_STATEMENTS,
+  SCHEMA_V4_STATEMENTS,
 } from './schema';
 
 export interface SqliteExecutor {
@@ -32,6 +33,11 @@ export const MIGRATIONS: readonly Migration[] = [
     version: 3,
     name: 'partner_messages_kind_column',
     statements: SCHEMA_V3_STATEMENTS,
+  },
+  {
+    version: 4,
+    name: 'persistent_geo_cache_and_queue_backoff',
+    statements: SCHEMA_V4_STATEMENTS,
   },
 ];
 

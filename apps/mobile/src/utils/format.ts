@@ -100,6 +100,8 @@ export function formatTrackingStatus(status: TrackingAvailabilityStatus): {
   switch (status) {
     case 'sharing_active':
       return { label: 'Sharing active', isHealthy: true };
+    case 'sharing_paused':
+      return { label: 'Sharing paused', isHealthy: true };
     case 'tracking_resumed':
       return { label: 'Tracking resumed', isHealthy: true };
     case 'permission_revoked':

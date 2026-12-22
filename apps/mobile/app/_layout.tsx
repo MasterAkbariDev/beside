@@ -170,6 +170,7 @@ function RootNavigator() {
     let xhr: XMLHttpRequest | null = null;
     let lastIndex = 0;
     let pendingLine = '';
+    let lastEventId = '';
     let closed = false;
     let reconnect: ReturnType<typeof setTimeout> | undefined;
     const connectSse = () => {
@@ -180,6 +181,9 @@ function RootNavigator() {
       xhr.open('GET', `${serverBaseUrl}/v1/events/stream`, true);
       xhr.setRequestHeader('Authorization', `Bearer ${authAccessToken}`);
       xhr.setRequestHeader('Accept', 'text/event-stream');
+      if (lastEventId) {
+        xhr.setRequestHeader('Last-Event-ID', lastEventId);
+      }
       xhr.onprogress = () => {
         if (!xhr) return;
         const chunk = xhr.responseText.slice(lastIndex);
@@ -187,7 +191,9 @@ function RootNavigator() {
         const lines = (pendingLine + chunk).split('\n');
         pendingLine = lines.pop() ?? '';
         for (const line of lines) {
-          if (line.startsWith('data: ')) {
+          if (line.startsWith('id: ')) {
+            lastEventId = line.slice(4).trim();
+          } else if (line.startsWith('data: ')) {
             handleSseEvent(line.slice(6).trim());
           }
         }
@@ -283,6 +289,8 @@ function RootNavigator() {
           <Stack.Screen name="partner-chat" />
           <Stack.Screen name="smart-offline" />
           <Stack.Screen name="diagnostics" />
+          <Stack.Screen name="couple" />
+          <Stack.Screen name="privacy" />
         </Stack>
       )}
       <AppUpdateModal

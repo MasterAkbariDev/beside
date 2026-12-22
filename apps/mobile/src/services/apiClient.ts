@@ -180,6 +180,11 @@ export interface ServerPairingStatus {
     name: string;
     email: string;
     avatarId: string;
+    trackingStatus?: string;
+    privacyMode?: 'exact' | 'bubble';
+    privacyRadiusM?: number;
+    quietStart?: string;
+    quietEnd?: string;
   };
   partner?: {
     id: string;
@@ -194,6 +199,10 @@ export interface ServerPairingStatus {
     signalStrengthLevel?: number;
     movementStatus: 'stationary' | 'walking' | 'running' | 'cycling' | 'driving' | 'unknown';
     trackingStatus?: string;
+    privacyMode?: 'exact' | 'bubble';
+    moodEmoji?: string;
+    moodText?: string;
+    moodExpiresAt?: string;
     lastSeenAt: string;
     lastLocationAt?: string;
     isPhoneActive?: boolean;
@@ -288,6 +297,8 @@ export async function apiSyncLocations(
     isLikelySleeping?: boolean;
     sleepStartedAt?: string;
     currentAppName?: string;
+    isBackfill?: boolean;
+    isImported?: boolean;
     samples: {
       id: string;
       latitude: number;
@@ -296,6 +307,7 @@ export async function apiSyncLocations(
       speedMps: number | null;
       confidence: string;
       recordedAt: string;
+      isBackfill?: boolean;
     }[];
   },
 ): Promise<boolean> {
@@ -381,4 +393,424 @@ export async function apiGetOtaLatest(
   } finally {
     clearTimeout(timer);
   }
+}
+
+// --- Additive Upgrade APIs ---
+
+export interface PrivacySettings {
+  privacyMode: 'exact' | 'bubble';
+  privacyRadiusM: number;
+  quietStart: string;
+  quietEnd: string;
+  sharingPaused: boolean;
+  trackingStatus: string;
+}
+
+export async function apiGetPrivacySettings(
+  baseUrl: string,
+  accessToken: string,
+): Promise<PrivacySettings | null> {
+  const res = await fetch(`${baseUrl}/v1/privacy/settings`, {
+    headers: { Authorization: `Bearer ${accessToken}` },
+  });
+  if (!res.ok) return null;
+  return (await res.json()) as PrivacySettings;
+}
+
+export async function apiUpdatePrivacySettings(
+  baseUrl: string,
+  accessToken: string,
+  patch: Partial<PrivacySettings>,
+): Promise<PrivacySettings | null> {
+  const res = await fetch(`${baseUrl}/v1/privacy/settings`, {
+    method: 'PUT',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${accessToken}`,
+    },
+    body: JSON.stringify(patch),
+  });
+  if (!res.ok) return null;
+  return (await res.json()) as PrivacySettings;
+}
+
+export async function apiGetProximity(
+  baseUrl: string,
+  accessToken: string,
+): Promise<{ enabled: boolean; radiusMeters: number } | null> {
+  const res = await fetch(`${baseUrl}/v1/proximity`, {
+    headers: { Authorization: `Bearer ${accessToken}` },
+  });
+  if (!res.ok) return null;
+  return (await res.json()) as { enabled: boolean; radiusMeters: number };
+}
+
+export async function apiUpdateProximity(
+  baseUrl: string,
+  accessToken: string,
+  patch: { enabled?: boolean; radiusMeters?: number },
+): Promise<{ enabled: boolean; radiusMeters: number } | null> {
+  const res = await fetch(`${baseUrl}/v1/proximity`, {
+    method: 'PUT',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${accessToken}`,
+    },
+    body: JSON.stringify(patch),
+  });
+  if (!res.ok) return null;
+  return (await res.json()) as { enabled: boolean; radiusMeters: number };
+}
+
+export async function apiUpdateMood(
+  baseUrl: string,
+  accessToken: string,
+  payload: { emoji: string; text: string; ttlHours?: number },
+): Promise<{ emoji: string; text: string; expiresAt: string } | null> {
+  const res = await fetch(`${baseUrl}/v1/mood`, {
+    method: 'PUT',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${accessToken}`,
+    },
+    body: JSON.stringify(payload),
+  });
+  if (!res.ok) return null;
+  return (await res.json()) as { emoji: string; text: string; expiresAt: string };
+}
+
+export async function apiSendPoke(
+  baseUrl: string,
+  accessToken: string,
+  message?: string,
+): Promise<{ ok: boolean; error?: string }> {
+  const res = await fetch(`${baseUrl}/v1/poke`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${accessToken}`,
+    },
+    body: JSON.stringify({ message: message ?? '' }),
+  });
+  if (res.ok) return { ok: true };
+  const data = (await res.json().catch(() => ({}))) as { error?: string };
+  return { ok: false, error: data.error || 'Could not send nudge' };
+}
+
+export interface StickyNoteData {
+  text: string;
+  updatedBy: string;
+  updatedAt: string;
+}
+
+export async function apiGetStickyNote(
+  baseUrl: string,
+  accessToken: string,
+): Promise<StickyNoteData | null> {
+  const res = await fetch(`${baseUrl}/v1/notes/sticky`, {
+    headers: { Authorization: `Bearer ${accessToken}` },
+  });
+  if (!res.ok) return null;
+  return (await res.json()) as StickyNoteData;
+}
+
+export async function apiPutStickyNote(
+  baseUrl: string,
+  accessToken: string,
+  text: string,
+): Promise<StickyNoteData | null> {
+  const res = await fetch(`${baseUrl}/v1/notes/sticky`, {
+    method: 'PUT',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${accessToken}`,
+    },
+    body: JSON.stringify({ text }),
+  });
+  if (!res.ok) return null;
+  return (await res.json()) as StickyNoteData;
+}
+
+export interface CountdownItem {
+  id: string;
+  title: string;
+  targetAt: string;
+  emoji: string;
+  createdBy: string;
+  createdAt: string;
+}
+
+export async function apiListCountdowns(
+  baseUrl: string,
+  accessToken: string,
+): Promise<CountdownItem[]> {
+  const res = await fetch(`${baseUrl}/v1/countdowns`, {
+    headers: { Authorization: `Bearer ${accessToken}` },
+  });
+  if (!res.ok) return [];
+  const data = (await res.json()) as { countdowns?: CountdownItem[] };
+  return data.countdowns ?? [];
+}
+
+export async function apiCreateCountdown(
+  baseUrl: string,
+  accessToken: string,
+  payload: { title: string; targetAt: string; emoji: string },
+): Promise<CountdownItem | null> {
+  const res = await fetch(`${baseUrl}/v1/countdowns`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${accessToken}`,
+    },
+    body: JSON.stringify(payload),
+  });
+  if (!res.ok) return null;
+  return (await res.json()) as CountdownItem;
+}
+
+export async function apiDeleteCountdown(
+  baseUrl: string,
+  accessToken: string,
+  id: string,
+): Promise<boolean> {
+  const res = await fetch(`${baseUrl}/v1/countdowns/${encodeURIComponent(id)}`, {
+    method: 'DELETE',
+    headers: { Authorization: `Bearer ${accessToken}` },
+  });
+  return res.ok;
+}
+
+export interface ChecklistItem {
+  id: string;
+  text: string;
+  completed: boolean;
+  createdBy: string;
+  updatedAt: string;
+}
+
+export async function apiListChecklist(
+  baseUrl: string,
+  accessToken: string,
+): Promise<ChecklistItem[]> {
+  const res = await fetch(`${baseUrl}/v1/checklist`, {
+    headers: { Authorization: `Bearer ${accessToken}` },
+  });
+  if (!res.ok) return [];
+  const data = (await res.json()) as { items?: ChecklistItem[] };
+  return data.items ?? [];
+}
+
+export async function apiCreateChecklistItem(
+  baseUrl: string,
+  accessToken: string,
+  text: string,
+): Promise<ChecklistItem | null> {
+  const res = await fetch(`${baseUrl}/v1/checklist`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${accessToken}`,
+    },
+    body: JSON.stringify({ text }),
+  });
+  if (!res.ok) return null;
+  return (await res.json()) as ChecklistItem;
+}
+
+export async function apiToggleChecklistItem(
+  baseUrl: string,
+  accessToken: string,
+  id: string,
+  completed: boolean,
+): Promise<ChecklistItem | null> {
+  const res = await fetch(`${baseUrl}/v1/checklist/${encodeURIComponent(id)}`, {
+    method: 'PATCH',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${accessToken}`,
+    },
+    body: JSON.stringify({ completed }),
+  });
+  if (!res.ok) return null;
+  return (await res.json()) as ChecklistItem;
+}
+
+export async function apiDeleteChecklistItem(
+  baseUrl: string,
+  accessToken: string,
+  id: string,
+): Promise<boolean> {
+  const res = await fetch(`${baseUrl}/v1/checklist/${encodeURIComponent(id)}`, {
+    method: 'DELETE',
+    headers: { Authorization: `Bearer ${accessToken}` },
+  });
+  return res.ok;
+}
+
+export interface ShareLinkItem {
+  id: string;
+  label: string;
+  expiresAt: string;
+  revoked: boolean;
+  expired: boolean;
+  createdAt: string;
+}
+
+export async function apiListShareLinks(
+  baseUrl: string,
+  accessToken: string,
+): Promise<ShareLinkItem[]> {
+  const res = await fetch(`${baseUrl}/v1/share-links`, {
+    headers: { Authorization: `Bearer ${accessToken}` },
+  });
+  if (!res.ok) return [];
+  const data = (await res.json()) as { links?: ShareLinkItem[] };
+  return data.links ?? [];
+}
+
+export async function apiCreateShareLink(
+  baseUrl: string,
+  accessToken: string,
+  payload: { duration: '1h' | '4h' | 'eod'; label?: string },
+): Promise<{ id: string; label: string; url: string; expiresAt: string } | null> {
+  const res = await fetch(`${baseUrl}/v1/share-links`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${accessToken}`,
+    },
+    body: JSON.stringify(payload),
+  });
+  if (!res.ok) return null;
+  return (await res.json()) as { id: string; label: string; url: string; expiresAt: string };
+}
+
+export async function apiRevokeShareLink(
+  baseUrl: string,
+  accessToken: string,
+  id: string,
+): Promise<boolean> {
+  const res = await fetch(`${baseUrl}/v1/share-links/${encodeURIComponent(id)}`, {
+    method: 'DELETE',
+    headers: { Authorization: `Bearer ${accessToken}` },
+  });
+  return res.ok;
+}
+
+export interface DeviceSessionItem {
+  id: string;
+  deviceLabel: string;
+  createdAt: string;
+  lastUsedAt: string;
+  expiresAt: string;
+  revoked: boolean;
+  isCurrent: boolean;
+}
+
+export async function apiListSessions(
+  baseUrl: string,
+  accessToken: string,
+): Promise<DeviceSessionItem[]> {
+  const res = await fetch(`${baseUrl}/v1/auth/sessions`, {
+    headers: { Authorization: `Bearer ${accessToken}` },
+  });
+  if (!res.ok) return [];
+  const data = (await res.json()) as { sessions?: DeviceSessionItem[] };
+  return data.sessions ?? [];
+}
+
+export async function apiRevokeSession(
+  baseUrl: string,
+  accessToken: string,
+  id: string,
+): Promise<boolean> {
+  const res = await fetch(`${baseUrl}/v1/auth/sessions/${encodeURIComponent(id)}`, {
+    method: 'DELETE',
+    headers: { Authorization: `Bearer ${accessToken}` },
+  });
+  return res.ok;
+}
+
+export async function apiRevokeAllSessions(
+  baseUrl: string,
+  accessToken: string,
+  exceptCurrent = true,
+): Promise<boolean> {
+  const res = await fetch(`${baseUrl}/v1/auth/sessions/revoke-all`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${accessToken}`,
+    },
+    body: JSON.stringify({ exceptCurrent }),
+  });
+  return res.ok;
+}
+
+export interface WebhookItem {
+  id: string;
+  url: string;
+  events: string[];
+  includeCoords: boolean;
+  enabled: boolean;
+  allowLan: boolean;
+  lastStatus: string;
+  lastError: string;
+  createdAt: string;
+}
+
+export async function apiListWebhooks(
+  baseUrl: string,
+  accessToken: string,
+): Promise<WebhookItem[]> {
+  const res = await fetch(`${baseUrl}/v1/webhooks`, {
+    headers: { Authorization: `Bearer ${accessToken}` },
+  });
+  if (!res.ok) return [];
+  const data = (await res.json()) as { webhooks?: WebhookItem[] };
+  return data.webhooks ?? [];
+}
+
+export async function apiCreateWebhook(
+  baseUrl: string,
+  accessToken: string,
+  payload: { url: string; events?: string[]; includeCoords?: boolean; allowLan?: boolean },
+): Promise<{ id: string; secret: string; error?: string }> {
+  const res = await fetch(`${baseUrl}/v1/webhooks`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${accessToken}`,
+    },
+    body: JSON.stringify(payload),
+  });
+  const data = (await res.json().catch(() => ({}))) as { id?: string; secret?: string; error?: string };
+  if (!res.ok) return { id: '', secret: '', error: data.error || 'Could not create webhook' };
+  return { id: data.id || '', secret: data.secret || '' };
+}
+
+export async function apiDeleteWebhook(
+  baseUrl: string,
+  accessToken: string,
+  id: string,
+): Promise<boolean> {
+  const res = await fetch(`${baseUrl}/v1/webhooks/${encodeURIComponent(id)}`, {
+    method: 'DELETE',
+    headers: { Authorization: `Bearer ${accessToken}` },
+  });
+  return res.ok;
+}
+
+export async function apiDownloadExport(
+  baseUrl: string,
+  accessToken: string,
+  format: 'gpx' | 'geojson' | 'csv',
+  scope: 'self' | 'pair' = 'self',
+): Promise<string | null> {
+  const res = await fetch(`${baseUrl}/v1/export?format=${format}&scope=${scope}`, {
+    headers: { Authorization: `Bearer ${accessToken}` },
+  });
+  if (!res.ok) return null;
+  return res.text();
 }

@@ -89,6 +89,11 @@ class BesideLocationService : Service() {
         Intent.ACTION_SCREEN_OFF -> {
           BesideBackgroundPrefs.recordScreenOffNow(context)
         }
+        Intent.ACTION_SHUTDOWN,
+        Intent.ACTION_BATTERY_LOW -> {
+          // Best-effort last-gasp: immediately upload already-known fix + device status (no blocking GPS acquisition).
+          executor.execute { sendLastGaspSnapshot(applicationContext) }
+        }
       }
     }
   }
@@ -109,10 +114,11 @@ class BesideLocationService : Service() {
           val now = SystemClock.elapsedRealtime()
           val battery = BesideBackgroundPrefs.readBatteryStatus(applicationContext)
           val profile = BesideBackgroundPrefs.getTrackingProfile(applicationContext)
-          val baseInterval = if (profile == "battery_saver") 15_000L else 8_000L
+          val (policyMoving, _, policyLowBat) = BesideBackgroundPrefs.getTrackingPolicy(applicationContext)
+          val baseInterval = if (profile == "battery_saver") policyLowBat else policyMoving
           val interval = if (battery.second || battery.first < 0) baseInterval else when {
             battery.first <= 10 -> 30_000L
-            battery.first <= 20 -> 15_000L
+            battery.first <= 20 -> policyLowBat
             else -> baseInterval
           }
           if (now - lastLocationAttemptMs < interval) return@scheduleWithFixedDelay
@@ -211,6 +217,8 @@ class BesideLocationService : Service() {
         addAction(Intent.ACTION_SCREEN_ON)
         addAction(Intent.ACTION_SCREEN_OFF)
         addAction(Intent.ACTION_USER_PRESENT)
+        addAction(Intent.ACTION_SHUTDOWN)
+        addAction(Intent.ACTION_BATTERY_LOW)
       }
       if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
         registerReceiver(screenReceiver, filter, Context.RECEIVER_NOT_EXPORTED)
@@ -228,13 +236,15 @@ class BesideLocationService : Service() {
 
   private fun startPeriodicLoop() {
     if (syncTask != null && !syncTask!!.isCancelled) return
+    val (_, policyStationaryMs, _) = BesideBackgroundPrefs.getTrackingPolicy(applicationContext)
+    val basePeriodSec = (policyStationaryMs / 1000L).coerceIn(60L, 300L)
     var idleTick = 0
     syncTask = executor.scheduleWithFixedDelay(
       {
         val screenOn = BesideBackgroundPrefs.isPhoneInteractive(applicationContext)
         if (!screenOn) {
           idleTick++
-          // Base loop is 180s (3 min); skipping odd ticks gives ~6 min cadence while screen is OFF.
+          // Skipping odd ticks doubles the cadence while screen is OFF (~6 min default).
           if (idleTick % 2 == 1) return@scheduleWithFixedDelay
         } else {
           idleTick = 0
@@ -242,7 +252,7 @@ class BesideLocationService : Service() {
         runSingleSyncCycle(applicationContext, ::motionMonitor.isInitialized && motionMonitor.isMoving())
       },
       2L,
-      180L,
+      basePeriodSec,
       TimeUnit.SECONDS
     )
   }
@@ -272,6 +282,33 @@ class BesideLocationService : Service() {
 
     @Volatile
     var isRunning: Boolean = false
+
+    private fun sendLastGaspSnapshot(context: Context) {
+      try {
+        val baseUrl = BesideBackgroundPrefs.getServerBaseUrl(context)
+        val token = BesideBackgroundPrefs.getAccessToken(context)
+        if (baseUrl.isBlank() || token.isBlank()) return
+        val battery = BesideBackgroundPrefs.readBatteryStatus(context)
+        val netType = BesideBackgroundPrefs.readNetworkType(context)
+        val statusBody = JSONObject().apply {
+          put("trackingStatus", "sharing_active")
+          if (battery.first in 0..100) put("batteryPercent", battery.first)
+          put("isCharging", battery.second)
+          put("networkType", netType)
+          put("carrierName", BesideBackgroundPrefs.readCarrierName(context))
+          if (netType == "wifi") put("wifiSsid", BesideBackgroundPrefs.readWifiSsid(context))
+          put("signalStrengthLevel", BesideBackgroundPrefs.readSignalStrengthLevel(context, netType))
+          put("movementStatus", "unknown")
+        }
+        httpPostJson(context, "$baseUrl/v1/status", token, statusBody.toString())
+        val lastKnown = getBestLastKnownLocation(context)
+        if (lastKnown != null) {
+          sendMovingLocation(context, lastKnown)
+        }
+      } catch (_: Exception) {
+        // Best effort only; Android does not guarantee shutdown completion.
+      }
+    }
 
     private fun sendMovingLocation(context: Context, loc: Location): Boolean {
       val baseUrl = BesideBackgroundPrefs.getServerBaseUrl(context)

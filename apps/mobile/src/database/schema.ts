@@ -219,3 +219,17 @@ export const SCHEMA_V2_STATEMENTS: readonly string[] = [
 export const SCHEMA_V3_STATEMENTS: readonly string[] = [
   `ALTER TABLE partner_messages ADD COLUMN kind TEXT NOT NULL DEFAULT 'text';`,
 ];
+
+export const SCHEMA_V4_STATEMENTS: readonly string[] = [
+  `CREATE TABLE IF NOT EXISTS geocode_cache (
+    cache_key TEXT PRIMARY KEY NOT NULL,
+    label TEXT NOT NULL,
+    updated_at INTEGER NOT NULL
+  );`,
+  `CREATE TABLE IF NOT EXISTS osrm_route_cache (
+    cache_key TEXT PRIMARY KEY NOT NULL,
+    coords_json TEXT NOT NULL,
+    updated_at INTEGER NOT NULL
+  );`,
+  `ALTER TABLE location_sync_queue ADD COLUMN next_retry_at TEXT NOT NULL DEFAULT '';`,
+];

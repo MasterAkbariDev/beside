@@ -324,16 +324,54 @@ export interface QueuedLocationRow {
   payload_json: string;
   created_at: string;
   attempts: number;
+  next_retry_at?: string;
 }
 
 export async function listPendingLocationQueue(
   db: SqliteExecutor,
   limit = 50,
+  nowIso = new Date().toISOString(),
 ): Promise<QueuedLocationRow[]> {
   return db.getAllAsync<QueuedLocationRow>(
-    'SELECT id, payload_json, created_at, attempts FROM location_sync_queue ORDER BY created_at ASC LIMIT ?;',
-    [limit],
+    `SELECT id, payload_json, created_at, attempts, COALESCE(next_retry_at, '') AS next_retry_at
+     FROM location_sync_queue
+     WHERE next_retry_at = '' OR next_retry_at <= ?
+     ORDER BY created_at ASC LIMIT ?;`,
+    [nowIso, limit],
   );
+}
+
+export async function markQueuedLocationsFailed(
+  db: SqliteExecutor,
+  rows: Array<{ id: string; attempts: number }>,
+  nowMs = Date.now(),
+): Promise<void> {
+  const nowIso = new Date(nowMs).toISOString();
+  for (const row of rows) {
+    const nextAttempt = row.attempts + 1;
+    // Bounded exponential backoff: 15s, 30s, 60s, ..., capped at 30 min, plus ±15% jitter.
+    const baseMs = Math.min(30 * 60_000, 15_000 * Math.pow(2, Math.min(7, nextAttempt - 1)));
+    const jitter = 0.85 + Math.random() * 0.3;
+    const retryAtIso = new Date(nowMs + Math.round(baseMs * jitter)).toISOString();
+    await db.runAsync(
+      `UPDATE location_sync_queue
+       SET attempts = ?, last_attempt_at = ?, next_retry_at = ?
+       WHERE id = ?;`,
+      [nextAttempt, nowIso, retryAtIso, row.id],
+    );
+  }
+}
+
+export async function getLocationQueueStats(
+  db: SqliteExecutor,
+): Promise<{ count: number; oldestCreatedAt: string | null }> {
+  const row = await db.getFirstAsync<{ cnt: number; oldest: string | null }>(
+    'SELECT COUNT(*) as cnt, MIN(created_at) as oldest FROM location_sync_queue;',
+  );
+  return {
+    count: row?.cnt ?? 0,
+    oldestCreatedAt: row?.oldest ?? null,
+  };
 }
 
 export async function deleteQueuedLocations(
@@ -343,6 +381,65 @@ export async function deleteQueuedLocations(
   for (const id of ids) {
     await db.runAsync('DELETE FROM location_sync_queue WHERE id = ?;', [id]);
   }
+}
+
+const GEO_CACHE_TTL_MS = 30 * 24 * 60 * 60 * 1000;
+
+export async function getGeocodeCache(
+  db: SqliteExecutor,
+  key: string,
+  nowMs = Date.now(),
+): Promise<string | null> {
+  const row = await db.getFirstAsync<{ label: string; updated_at: number }>(
+    'SELECT label, updated_at FROM geocode_cache WHERE cache_key = ?;',
+    [key],
+  );
+  if (!row || nowMs - row.updated_at > GEO_CACHE_TTL_MS) return null;
+  return row.label;
+}
+
+export async function setGeocodeCache(
+  db: SqliteExecutor,
+  key: string,
+  label: string,
+  nowMs = Date.now(),
+): Promise<void> {
+  await db.runAsync(
+    `INSERT INTO geocode_cache (cache_key, label, updated_at) VALUES (?, ?, ?)
+     ON CONFLICT(cache_key) DO UPDATE SET label = excluded.label, updated_at = excluded.updated_at;`,
+    [key, label, nowMs],
+  );
+}
+
+export async function getOsrmRouteCache(
+  db: SqliteExecutor,
+  key: string,
+  nowMs = Date.now(),
+): Promise<Array<{ latitude: number; longitude: number }> | null> {
+  const row = await db.getFirstAsync<{ coords_json: string; updated_at: number }>(
+    'SELECT coords_json, updated_at FROM osrm_route_cache WHERE cache_key = ?;',
+    [key],
+  );
+  if (!row || nowMs - row.updated_at > GEO_CACHE_TTL_MS) return null;
+  try {
+    const parsed = JSON.parse(row.coords_json);
+    return Array.isArray(parsed) ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+export async function setOsrmRouteCache(
+  db: SqliteExecutor,
+  key: string,
+  coords: Array<{ latitude: number; longitude: number }>,
+  nowMs = Date.now(),
+): Promise<void> {
+  await db.runAsync(
+    `INSERT INTO osrm_route_cache (cache_key, coords_json, updated_at) VALUES (?, ?, ?)
+     ON CONFLICT(cache_key) DO UPDATE SET coords_json = excluded.coords_json, updated_at = excluded.updated_at;`,
+    [key, JSON.stringify(coords), nowMs],
+  );
 }
 
 export async function loadPreferences(db: SqliteExecutor): Promise<{

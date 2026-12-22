@@ -174,6 +174,76 @@ object BesideBackgroundPrefs {
   fun getTrackingProfile(context: Context): String =
     readState(context).optString("tracking_profile", "balanced").ifBlank { "balanced" }
 
+  fun saveTrackingPolicy(
+    context: Context,
+    movingIntervalMs: Long,
+    stationaryIntervalMs: Long,
+    lowBatteryIntervalMs: Long
+  ) {
+    updateState(context) { obj ->
+      obj.put("policy_moving_ms", movingIntervalMs.coerceIn(5_000L, 120_000L))
+      obj.put("policy_stationary_ms", stationaryIntervalMs.coerceIn(60_000L, 600_000L))
+      obj.put("policy_low_battery_ms", lowBatteryIntervalMs.coerceIn(10_000L, 180_000L))
+    }
+  }
+
+  fun getTrackingPolicy(context: Context): Triple<Long, Long, Long> {
+    val s = readState(context)
+    return Triple(
+      s.optLong("policy_moving_ms", 8_000L).coerceIn(5_000L, 120_000L),
+      s.optLong("policy_stationary_ms", 180_000L).coerceIn(60_000L, 600_000L),
+      s.optLong("policy_low_battery_ms", 15_000L).coerceIn(10_000L, 180_000L)
+    )
+  }
+
+  fun saveWidgetMeta(
+    context: Context,
+    stickyNote: String,
+    togetherState: String,
+    distanceText: String
+  ) {
+    updateState(context) { obj ->
+      obj.put("widget_sticky_note", stickyNote.take(280))
+      obj.put("widget_together_state", togetherState.take(40))
+      obj.put("widget_distance_text", distanceText.take(24))
+    }
+    BesideStatusWidget.refreshAll(context)
+  }
+
+  data class WidgetSnapshot(
+    val title: String,
+    val statusText: String,
+    val batteryText: String,
+    val netText: String,
+    val timeText: String,
+    val isCharging: Boolean,
+    val isOnline: Boolean,
+    val networkType: String,
+    val stickyNote: String,
+    val togetherState: String,
+    val distanceText: String
+  )
+
+  fun getWidgetSnapshot(context: Context): WidgetSnapshot {
+    val s = readState(context)
+    val isFa = getLanguage(context) == "fa"
+    return WidgetSnapshot(
+      title = s.optString("last_banner_title", "").ifBlank { if (isFa) "کنارت" else "Beside" },
+      statusText = s.optString("last_banner_status", "").ifBlank {
+        if (isFa) "برای اتصال ضربه بزنید" else "Open Beside to connect"
+      },
+      batteryText = s.optString("last_banner_battery", "—").ifBlank { "—" },
+      netText = s.optString("last_banner_net", "—").ifBlank { "—" },
+      timeText = s.optString("last_banner_time", "—").ifBlank { "—" },
+      isCharging = s.optBoolean("last_banner_charging", false),
+      isOnline = s.optBoolean("last_banner_online", false),
+      networkType = s.optString("last_banner_network_type", "offline"),
+      stickyNote = s.optString("widget_sticky_note", ""),
+      togetherState = s.optString("widget_together_state", ""),
+      distanceText = s.optString("widget_distance_text", "")
+    )
+  }
+
   private fun locQueueFile(context: Context): File =
     File(context.applicationContext.filesDir, "beside_bg_loc_queue.json")
 
@@ -895,6 +965,7 @@ object BesideBackgroundPrefs {
         channelId = BesideLocationService.CHANNEL_ID
       )
       manager.notify(BesideLocationService.NOTIFICATION_ID, built)
+      BesideStatusWidget.refreshAll(context)
     } catch (_: Exception) {
       // Ignore notification errors
     }

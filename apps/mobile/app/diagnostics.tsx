@@ -8,7 +8,7 @@ import { useAppStore } from '../src/stores/useAppStore';
 import { SurfaceCard } from '../src/components/SurfaceCard';
 import { StatusPill } from '../src/components/StatusPill';
 import { SnappyPressable } from '../src/components/SnappyPressable';
-import { formatTrackingStatus } from '../src/utils/format';
+import { formatRelativeTime, formatTrackingStatus } from '../src/utils/format';
 
 export default function DiagnosticsScreen() {
   const router = useRouter();
@@ -20,6 +20,13 @@ export default function DiagnosticsScreen() {
   const foregroundTrackingActive = useAppStore(
     (s) => s.foregroundTrackingActive,
   );
+  const pendingQueueCount = useAppStore((s) => s.pendingQueueCount);
+  const oldestQueuedAt = useAppStore((s) => s.oldestQueuedAt);
+  const lastSuccessfulSyncAt = useAppStore((s) => s.lastSuccessfulSyncAt);
+  const lastSyncError = useAppStore((s) => s.lastSyncError);
+  const sharingPaused = useAppStore((s) => s.sharingPaused);
+  const trackingEnv = useAppStore((s) => s.trackingEnv);
+  const selfLocation = useAppStore((s) => s.selfLocation);
   const sampleNativeLocation = useAppStore((s) => s.sampleNativeLocation);
   const toggleForegroundTracking = useAppStore(
     (s) => s.toggleForegroundTracking,
@@ -48,7 +55,14 @@ export default function DiagnosticsScreen() {
     ['Average Accuracy', `±${Math.round(diagnostics.averageAccuracyMeters)}m`],
     ['Last GPS Acquisition Time', `${diagnostics.lastAcquisitionTimeMs} ms`],
     ['Background Interruptions', `${diagnostics.backgroundInterruptions}`],
-    ['Pending Sync Records', `${diagnostics.pendingSyncRecords}`],
+    ['Pending Sync Queue', `${Math.max(diagnostics.pendingSyncRecords, pendingQueueCount)}`],
+    ['Oldest Queued Sample', oldestQueuedAt ? formatRelativeTime(oldestQueuedAt) : 'None'],
+    ['Last Successful Sync', lastSuccessfulSyncAt ? formatRelativeTime(lastSuccessfulSyncAt) : 'Not yet'],
+    ['Last Sync Error', lastSyncError ? lastSyncError.slice(0, 60) : 'None'],
+    ['Sharing Paused', sharingPaused ? 'Yes (user paused)' : 'No'],
+    ['Last Fix Age', selfLocation.timestamp ? formatRelativeTime(selfLocation.timestamp) : 'Unavailable'],
+    ['Battery Optimization Ignored', trackingEnv?.isIgnoringBatteryOptimizations ? 'Yes' : 'Restricted'],
+    ['Network Type', trackingEnv?.networkType ?? 'Unknown'],
     ['Network Requests (1h)', `${diagnostics.networkRequestsLastHour}`],
     ['Rejected Outliers', `${diagnostics.rejectedOutliersCount}`],
     [

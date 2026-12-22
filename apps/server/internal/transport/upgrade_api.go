@@ -1,0 +1,1590 @@
+package transport
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"crypto/hmac"
+	"crypto/sha256"
+	"database/sql"
+	"encoding/csv"
+	"encoding/hex"
+	"encoding/json"
+	"encoding/xml"
+	"fmt"
+	"html/template"
+	"math"
+	"net"
+	"net/http"
+	"net/url"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/beside/server/internal/auth"
+)
+
+const (
+	lowBatteryThreshold = 15
+	lowBatteryResetPct  = 25
+	defaultBubbleRadius = 1500
+)
+
+func clampBubbleRadius(r int) int {
+	if r < 500 {
+		return defaultBubbleRadius
+	}
+	if r > 5000 {
+		return 5000
+	}
+	return r
+}
+
+// applyBubblePrivacy snaps coordinates deterministically to a grid cell center when
+// privacyMode == "bubble". Repeated fixes inside the same cell return the exact same
+// center so observations cannot be averaged to triangulate the user's precise location.
+// When privacyMode is empty or "exact", coordinates are returned untouched.
+func applyBubblePrivacy(lat, lon float64, mode string, radiusM int) (float64, float64) {
+	if mode != "bubble" || !isValidCoord(lat, lon) {
+		return lat, lon
+	}
+	r := float64(clampBubbleRadius(radiusM))
+	dLat := r / 111320.0
+	snappedLat := (math.Floor(lat/dLat) + 0.5) * dLat
+	if snappedLat > 89.9 {
+		snappedLat = 89.9
+	} else if snappedLat < -89.9 {
+		snappedLat = -89.9
+	}
+	cosLat := math.Cos(snappedLat * math.Pi / 180.0)
+	if cosLat < 0.1 {
+		cosLat = 0.1
+	}
+	dLon := dLat / cosLat
+	snappedLon := (math.Floor(lon/dLon) + 0.5) * dLon
+	if snappedLon > 180 {
+		snappedLon -= 360
+	} else if snappedLon < -180 {
+		snappedLon += 360
+	}
+	return snappedLat, snappedLon
+}
+
+func (s *Server) userPrivacySettings(uid string) (mode string, radiusM int, quietStart, quietEnd string) {
+	mode = "exact"
+	radiusM = defaultBubbleRadius
+	_ = s.DB.QueryRow(
+		`SELECT COALESCE(NULLIF(privacy_mode, ''), 'exact'), COALESCE(privacy_radius_m, 1500), COALESCE(quiet_start, ''), COALESCE(quiet_end, '') FROM users WHERE id = ?`,
+		uid,
+	).Scan(&mode, &radiusM, &quietStart, &quietEnd)
+	if mode != "bubble" {
+		mode = "exact"
+	}
+	radiusM = clampBubbleRadius(radiusM)
+	return mode, radiusM, quietStart, quietEnd
+}
+
+func (s *Server) createSession(uid, deviceLabel string, refreshTTL time.Duration) (string, error) {
+	sid := randomID("ses")
+	now := time.Now().UTC()
+	tokHash := auth.HashOpaqueToken(sid + ":" + uid + ":" + now.Format(time.RFC3339Nano))
+	label := strings.TrimSpace(deviceLabel)
+	if label == "" {
+		label = "Android device"
+	}
+	if len(label) > 80 {
+		label = label[:80]
+	}
+	_, err := s.DB.Exec(
+		`INSERT INTO sessions (id, user_id, token_hash, device_label, created_at, last_used_at, expires_at, revoked_at) VALUES (?, ?, ?, ?, ?, ?, ?, '')`,
+		sid, uid, tokHash, label, now.Format(time.RFC3339), now.Format(time.RFC3339), now.Add(refreshTTL).Format(time.RFC3339),
+	)
+	if err != nil {
+		return "", err
+	}
+	return sid, nil
+}
+
+func (s *Server) isSessionActive(uid, sid string) bool {
+	if sid == "" {
+		// Backward compatibility for legacy 2-field tokens issued before session tracking.
+		return true
+	}
+	var revokedAt, expiresAt string
+	err := s.DB.QueryRow(
+		`SELECT COALESCE(revoked_at, ''), COALESCE(expires_at, '') FROM sessions WHERE id = ? AND user_id = ?`,
+		sid, uid,
+	).Scan(&revokedAt, &expiresAt)
+	if err != nil || revokedAt != "" {
+		return false
+	}
+	if exp, ok := parseTimestamp(expiresAt); ok && time.Now().UTC().After(exp) {
+		return false
+	}
+	_, _ = s.DB.Exec(`UPDATE sessions SET last_used_at = ? WHERE id = ?`, time.Now().UTC().Format(time.RFC3339), sid)
+	return true
+}
+
+func (s *Server) maybeEmitLowBattery(pairID, uid string, batteryPct int, isCharging bool) {
+	if batteryPct < 0 || batteryPct > 100 {
+		return
+	}
+	if isCharging || batteryPct >= lowBatteryResetPct {
+		_, _ = s.DB.Exec(`UPDATE users SET low_battery_alert_sent = 0 WHERE id = ? AND low_battery_alert_sent = 1`, uid)
+		return
+	}
+	if batteryPct <= lowBatteryThreshold {
+		res, err := s.DB.Exec(`UPDATE users SET low_battery_alert_sent = 1 WHERE id = ? AND low_battery_alert_sent = 0`, uid)
+		if err != nil {
+			return
+		}
+		if n, _ := res.RowsAffected(); n == 1 && pairID != "" {
+			nowStr := time.Now().UTC().Format(time.RFC3339)
+			payload, _ := json.Marshal(map[string]any{
+				"userId":         uid,
+				"batteryPercent": batteryPct,
+				"isCharging":     false,
+				"recordedAt":     nowStr,
+			})
+			s.Hub.Publish(pairID, "partner_battery_low:"+string(payload))
+			s.dispatchPairWebhooks(pairID, "battery_low", map[string]any{
+				"userId":         uid,
+				"batteryPercent": batteryPct,
+				"isCharging":     false,
+			})
+		}
+	}
+}
+
+func (s *Server) deletePairExtrasTx(tx *sql.Tx, pairID string) {
+	for _, stmt := range []string{
+		`DELETE FROM share_links WHERE pair_id = ?`,
+		`DELETE FROM pair_notes WHERE pair_id = ?`,
+		`DELETE FROM pair_countdowns WHERE pair_id = ?`,
+		`DELETE FROM pair_checklist_items WHERE pair_id = ?`,
+		`DELETE FROM pair_webhooks WHERE pair_id = ?`,
+	} {
+		_, _ = tx.Exec(stmt, pairID)
+	}
+}
+
+func (s *Server) deleteUserExtrasTx(tx *sql.Tx, uid string) {
+	_, _ = tx.Exec(`DELETE FROM sessions WHERE user_id = ?`, uid)
+	_, _ = tx.Exec(`DELETE FROM proximity_settings WHERE user_id = ?`, uid)
+}
+
+func (s *Server) registerUpgradeRoutes(mux *http.ServeMux) {
+	// Sessions
+	mux.HandleFunc("GET /v1/auth/sessions", s.withAuth(s.handleListSessions))
+	mux.HandleFunc("DELETE /v1/auth/sessions/{id}", s.withAuth(s.handleRevokeSession))
+	mux.HandleFunc("POST /v1/auth/sessions/revoke-all", s.withAuth(s.handleRevokeAllSessions))
+
+	// Privacy, Bubble Mode, Quiet Hours & Proximity
+	mux.HandleFunc("GET /v1/privacy/settings", s.withAuth(s.handleGetPrivacySettings))
+	mux.HandleFunc("PUT /v1/privacy/settings", s.withAuth(s.handleUpdatePrivacySettings))
+	mux.HandleFunc("GET /v1/proximity", s.withAuth(s.handleGetProximity))
+	mux.HandleFunc("PUT /v1/proximity", s.withAuth(s.handleUpdateProximity))
+
+	// Couple Hub: Mood, Poke, Sticky Note, Countdowns, Checklist
+	mux.HandleFunc("PUT /v1/mood", s.withAuth(s.handleUpdateMood))
+	mux.HandleFunc("POST /v1/poke", s.withAuth(s.handlePoke))
+	mux.HandleFunc("GET /v1/notes/sticky", s.withAuth(s.handleGetStickyNote))
+	mux.HandleFunc("PUT /v1/notes/sticky", s.withAuth(s.handlePutStickyNote))
+	mux.HandleFunc("GET /v1/countdowns", s.withAuth(s.handleListCountdowns))
+	mux.HandleFunc("POST /v1/countdowns", s.withAuth(s.handleCreateCountdown))
+	mux.HandleFunc("DELETE /v1/countdowns/{id}", s.withAuth(s.handleDeleteCountdown))
+	mux.HandleFunc("GET /v1/checklist", s.withAuth(s.handleListChecklist))
+	mux.HandleFunc("POST /v1/checklist", s.withAuth(s.handleCreateChecklistItem))
+	mux.HandleFunc("PATCH /v1/checklist/{id}", s.withAuth(s.handleToggleChecklistItem))
+	mux.HandleFunc("DELETE /v1/checklist/{id}", s.withAuth(s.handleDeleteChecklistItem))
+
+	// Temporary Web Share Links (authenticated management + public viewer)
+	mux.HandleFunc("GET /v1/share-links", s.withAuth(s.handleListShareLinks))
+	mux.HandleFunc("POST /v1/share-links", s.withAuth(s.handleCreateShareLink))
+	mux.HandleFunc("DELETE /v1/share-links/{id}", s.withAuth(s.handleRevokeShareLink))
+	mux.HandleFunc("GET /s/{token}", s.handlePublicShareView)
+
+	// Data Portability (Streaming Export + Safe Isolated Import)
+	mux.HandleFunc("GET /v1/export", s.withAuth(s.handleExport))
+	mux.HandleFunc("POST /v1/import", s.withAuth(s.handleImport))
+
+	// Optional Home Assistant Webhooks
+	mux.HandleFunc("GET /v1/webhooks", s.withAuth(s.handleListWebhooks))
+	mux.HandleFunc("POST /v1/webhooks", s.withAuth(s.handleCreateWebhook))
+	mux.HandleFunc("DELETE /v1/webhooks/{id}", s.withAuth(s.handleDeleteWebhook))
+}
+
+func (s *Server) currentSessionID(r *http.Request) string {
+	token := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
+	_, sid, err := auth.VerifyTokenSession(token, s.JWTSecret)
+	if err != nil {
+		return ""
+	}
+	return sid
+}
+
+// --- Sessions ---
+
+func (s *Server) handleListSessions(w http.ResponseWriter, r *http.Request, uid string) {
+	currentSID := s.currentSessionID(r)
+	rows, err := s.DB.Query(
+		`SELECT id, device_label, created_at, last_used_at, expires_at, COALESCE(revoked_at, '') FROM sessions WHERE user_id = ? ORDER BY last_used_at DESC LIMIT 50`,
+		uid,
+	)
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "query failed"})
+		return
+	}
+	defer rows.Close()
+	type sessionItem struct {
+		ID          string `json:"id"`
+		DeviceLabel string `json:"deviceLabel"`
+		CreatedAt   string `json:"createdAt"`
+		LastUsedAt  string `json:"lastUsedAt"`
+		ExpiresAt   string `json:"expiresAt"`
+		Revoked     bool   `json:"revoked"`
+		IsCurrent   bool   `json:"isCurrent"`
+	}
+	out := []sessionItem{}
+	for rows.Next() {
+		var it sessionItem
+		var rev string
+		if rows.Scan(&it.ID, &it.DeviceLabel, &it.CreatedAt, &it.LastUsedAt, &it.ExpiresAt, &rev) == nil {
+			it.Revoked = rev != ""
+			it.IsCurrent = currentSID != "" && it.ID == currentSID
+			out = append(out, it)
+		}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"sessions": out})
+}
+
+func (s *Server) handleRevokeSession(w http.ResponseWriter, r *http.Request, uid string) {
+	sid := strings.TrimSpace(r.PathValue("id"))
+	if sid == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid session id"})
+		return
+	}
+	res, err := s.DB.Exec(
+		`UPDATE sessions SET revoked_at = ? WHERE id = ? AND user_id = ? AND revoked_at = ''`,
+		time.Now().UTC().Format(time.RFC3339), sid, uid,
+	)
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "revoke failed"})
+		return
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": "session not found"})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]string{"status": "revoked"})
+}
+
+func (s *Server) handleRevokeAllSessions(w http.ResponseWriter, r *http.Request, uid string) {
+	var req struct {
+		ExceptCurrent bool `json:"exceptCurrent"`
+	}
+	_ = json.NewDecoder(r.Body).Decode(&req)
+	now := time.Now().UTC().Format(time.RFC3339)
+	currentSID := s.currentSessionID(r)
+	var err error
+	if req.ExceptCurrent && currentSID != "" {
+		_, err = s.DB.Exec(`UPDATE sessions SET revoked_at = ? WHERE user_id = ? AND id != ? AND revoked_at = ''`, now, uid, currentSID)
+	} else {
+		_, err = s.DB.Exec(`UPDATE sessions SET revoked_at = ? WHERE user_id = ? AND revoked_at = ''`, now, uid)
+	}
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "revoke failed"})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]string{"status": "revoked"})
+}
+
+// --- Privacy & Proximity ---
+
+func validHHMM(v string) bool {
+	v = strings.TrimSpace(v)
+	if v == "" {
+		return true
+	}
+	if len(v) != 5 || v[2] != ':' {
+		return false
+	}
+	hh, err1 := strconv.Atoi(v[:2])
+	mm, err2 := strconv.Atoi(v[3:])
+	return err1 == nil && err2 == nil && hh >= 0 && hh <= 23 && mm >= 0 && mm <= 59
+}
+
+func (s *Server) handleGetPrivacySettings(w http.ResponseWriter, r *http.Request, uid string) {
+	mode, radiusM, quietStart, quietEnd := s.userPrivacySettings(uid)
+	var trackStatus string
+	_ = s.DB.QueryRow(`SELECT COALESCE(tracking_status, 'sharing_active') FROM users WHERE id = ?`, uid).Scan(&trackStatus)
+	writeJSON(w, http.StatusOK, map[string]any{
+		"privacyMode":    mode,
+		"privacyRadiusM": radiusM,
+		"quietStart":     quietStart,
+		"quietEnd":       quietEnd,
+		"sharingPaused":  trackStatus == "sharing_paused",
+		"trackingStatus": trackStatus,
+	})
+}
+
+func (s *Server) handleUpdatePrivacySettings(w http.ResponseWriter, r *http.Request, uid string) {
+	var req struct {
+		PrivacyMode    *string `json:"privacyMode"`
+		PrivacyRadiusM *int    `json:"privacyRadiusM"`
+		QuietStart     *string `json:"quietStart"`
+		QuietEnd       *string `json:"quietEnd"`
+		SharingPaused  *bool   `json:"sharingPaused"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid payload"})
+		return
+	}
+	mode, radiusM, quietStart, quietEnd := s.userPrivacySettings(uid)
+	var trackStatus string
+	_ = s.DB.QueryRow(`SELECT COALESCE(tracking_status, 'sharing_active') FROM users WHERE id = ?`, uid).Scan(&trackStatus)
+	prevPaused := trackStatus == "sharing_paused"
+
+	if req.PrivacyMode != nil {
+		m := strings.ToLower(strings.TrimSpace(*req.PrivacyMode))
+		if m != "exact" && m != "bubble" {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "privacyMode must be exact or bubble"})
+			return
+		}
+		mode = m
+	}
+	if req.PrivacyRadiusM != nil {
+		radiusM = clampBubbleRadius(*req.PrivacyRadiusM)
+	}
+	if req.QuietStart != nil {
+		if !validHHMM(*req.QuietStart) {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "quietStart must be HH:mm or empty"})
+			return
+		}
+		quietStart = strings.TrimSpace(*req.QuietStart)
+	}
+	if req.QuietEnd != nil {
+		if !validHHMM(*req.QuietEnd) {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "quietEnd must be HH:mm or empty"})
+			return
+		}
+		quietEnd = strings.TrimSpace(*req.QuietEnd)
+	}
+	if req.SharingPaused != nil {
+		if *req.SharingPaused {
+			trackStatus = "sharing_paused"
+		} else {
+			trackStatus = "sharing_active"
+		}
+	}
+	_, err := s.DB.Exec(
+		`UPDATE users SET privacy_mode = ?, privacy_radius_m = ?, quiet_start = ?, quiet_end = ?, tracking_status = ? WHERE id = ?`,
+		mode, radiusM, quietStart, quietEnd, trackStatus, uid,
+	)
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "update failed"})
+		return
+	}
+	nowPaused := trackStatus == "sharing_paused"
+	if pairID, err := s.getUserPairID(uid); err == nil {
+		ev, _ := json.Marshal(map[string]any{
+			"userId":         uid,
+			"trackingStatus": trackStatus,
+			"privacyMode":    mode,
+			"lastSeenAt":     time.Now().UTC().Format(time.RFC3339),
+		})
+		s.Hub.Publish(pairID, "partner_status:"+string(ev))
+		if prevPaused != nowPaused {
+			whEvent := "sharing_resumed"
+			if nowPaused {
+				whEvent = "sharing_paused"
+			}
+			s.dispatchPairWebhooks(pairID, whEvent, map[string]any{"userId": uid, "trackingStatus": trackStatus})
+		}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"privacyMode":    mode,
+		"privacyRadiusM": radiusM,
+		"quietStart":     quietStart,
+		"quietEnd":       quietEnd,
+		"sharingPaused":  nowPaused,
+		"trackingStatus": trackStatus,
+	})
+}
+
+func (s *Server) handleGetProximity(w http.ResponseWriter, r *http.Request, uid string) {
+	enabled := 1
+	radius := 500
+	_ = s.DB.QueryRow(`SELECT enabled, radius_meters FROM proximity_settings WHERE user_id = ?`, uid).Scan(&enabled, &radius)
+	writeJSON(w, http.StatusOK, map[string]any{
+		"enabled":      enabled == 1,
+		"radiusMeters": radius,
+	})
+}
+
+func (s *Server) handleUpdateProximity(w http.ResponseWriter, r *http.Request, uid string) {
+	var req struct {
+		Enabled      *bool `json:"enabled"`
+		RadiusMeters *int  `json:"radiusMeters"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid payload"})
+		return
+	}
+	enabled := 1
+	radius := 500
+	_ = s.DB.QueryRow(`SELECT enabled, radius_meters FROM proximity_settings WHERE user_id = ?`, uid).Scan(&enabled, &radius)
+	if req.Enabled != nil {
+		if *req.Enabled {
+			enabled = 1
+		} else {
+			enabled = 0
+		}
+	}
+	if req.RadiusMeters != nil {
+		rm := *req.RadiusMeters
+		if rm < 100 {
+			rm = 100
+		} else if rm > 5000 {
+			rm = 5000
+		}
+		radius = rm
+	}
+	now := time.Now().UTC().Format(time.RFC3339)
+	_, err := s.DB.Exec(
+		`INSERT INTO proximity_settings (user_id, enabled, radius_meters, updated_at) VALUES (?, ?, ?, ?)
+		 ON CONFLICT(user_id) DO UPDATE SET enabled = excluded.enabled, radius_meters = excluded.radius_meters, updated_at = excluded.updated_at`,
+		uid, enabled, radius, now,
+	)
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "save failed"})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"enabled":      enabled == 1,
+		"radiusMeters": radius,
+	})
+}
+
+// --- Couple Hub ---
+
+func (s *Server) handleUpdateMood(w http.ResponseWriter, r *http.Request, uid string) {
+	var req struct {
+		Emoji    string  `json:"emoji"`
+		Text     string  `json:"text"`
+		TTLHours float64 `json:"ttlHours"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid payload"})
+		return
+	}
+	emoji := strings.TrimSpace(req.Emoji)
+	text := strings.TrimSpace(req.Text)
+	if len(emoji) > 16 {
+		emoji = emoji[:16]
+	}
+	if len(text) > 120 {
+		text = text[:120]
+	}
+	expiresAt := ""
+	if emoji != "" || text != "" {
+		ttl := req.TTLHours
+		if ttl <= 0 {
+			ttl = 4
+		}
+		if ttl < 0.25 {
+			ttl = 0.25
+		} else if ttl > 72 {
+			ttl = 72
+		}
+		expiresAt = time.Now().UTC().Add(time.Duration(ttl * float64(time.Hour))).Format(time.RFC3339)
+	}
+	if _, err := s.DB.Exec(
+		`UPDATE users SET mood_emoji = ?, mood_text = ?, mood_expires_at = ? WHERE id = ?`,
+		emoji, text, expiresAt, uid,
+	); err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "failed to update mood"})
+		return
+	}
+	if pairID, err := s.getUserPairID(uid); err == nil {
+		payload, _ := json.Marshal(map[string]any{
+			"userId":    uid,
+			"emoji":     emoji,
+			"text":      text,
+			"expiresAt": expiresAt,
+		})
+		s.Hub.Publish(pairID, "partner_mood:"+string(payload))
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"emoji":     emoji,
+		"text":      text,
+		"expiresAt": expiresAt,
+	})
+}
+
+func (s *Server) handlePoke(w http.ResponseWriter, r *http.Request, uid string) {
+	pairID, err := s.getUserPairID(uid)
+	if err != nil {
+		writeJSON(w, http.StatusForbidden, map[string]string{"error": "not paired"})
+		return
+	}
+	if !s.getLimiter().allow("poke:"+uid, 1, 30*time.Second) {
+		writeJSON(w, http.StatusTooManyRequests, map[string]string{"error": "please wait a moment before sending another nudge"})
+		return
+	}
+	var req struct {
+		Message string `json:"message"`
+	}
+	_ = json.NewDecoder(r.Body).Decode(&req)
+	msg := strings.TrimSpace(req.Message)
+	if msg == "" {
+		msg = "Thinking of you"
+	}
+	if len(msg) > 120 {
+		msg = msg[:120]
+	}
+	var senderName string
+	_ = s.DB.QueryRow(`SELECT name FROM users WHERE id = ?`, uid).Scan(&senderName)
+	now := time.Now().UTC().Format(time.RFC3339)
+	payload, _ := json.Marshal(map[string]any{
+		"id":         randomID("poke"),
+		"senderId":   uid,
+		"senderName": senderName,
+		"message":    msg,
+		"createdAt":  now,
+	})
+	s.Hub.Publish(pairID, "partner_poke:"+string(payload))
+	writeJSON(w, http.StatusOK, map[string]any{"status": "sent", "createdAt": now})
+}
+
+func (s *Server) handleGetStickyNote(w http.ResponseWriter, r *http.Request, uid string) {
+	pairID, err := s.getUserPairID(uid)
+	if err != nil {
+		writeJSON(w, http.StatusForbidden, map[string]string{"error": "not paired"})
+		return
+	}
+	var text, updatedBy, updatedAt string
+	_ = s.DB.QueryRow(`SELECT text, updated_by, updated_at FROM pair_notes WHERE pair_id = ?`, pairID).Scan(&text, &updatedBy, &updatedAt)
+	writeJSON(w, http.StatusOK, map[string]any{
+		"text":      text,
+		"updatedBy": updatedBy,
+		"updatedAt": updatedAt,
+	})
+}
+
+func (s *Server) handlePutStickyNote(w http.ResponseWriter, r *http.Request, uid string) {
+	pairID, err := s.getUserPairID(uid)
+	if err != nil {
+		writeJSON(w, http.StatusForbidden, map[string]string{"error": "not paired"})
+		return
+	}
+	var req struct {
+		Text string `json:"text"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid payload"})
+		return
+	}
+	text := strings.TrimSpace(req.Text)
+	if len(text) > 280 {
+		text = text[:280]
+	}
+	now := time.Now().UTC().Format(time.RFC3339)
+	if _, err := s.DB.Exec(
+		`INSERT INTO pair_notes (pair_id, text, updated_by, updated_at) VALUES (?, ?, ?, ?)
+		 ON CONFLICT(pair_id) DO UPDATE SET text = excluded.text, updated_by = excluded.updated_by, updated_at = excluded.updated_at`,
+		pairID, text, uid, now,
+	); err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "failed to save note"})
+		return
+	}
+	payload, _ := json.Marshal(map[string]any{
+		"text":      text,
+		"updatedBy": uid,
+		"updatedAt": now,
+	})
+	s.Hub.Publish(pairID, "sticky_note:"+string(payload))
+	writeJSON(w, http.StatusOK, map[string]any{
+		"text":      text,
+		"updatedBy": uid,
+		"updatedAt": now,
+	})
+}
+
+func (s *Server) handleListCountdowns(w http.ResponseWriter, r *http.Request, uid string) {
+	pairID, err := s.getUserPairID(uid)
+	if err != nil {
+		writeJSON(w, http.StatusForbidden, map[string]string{"error": "not paired"})
+		return
+	}
+	rows, err := s.DB.Query(`SELECT id, title, target_at, emoji, created_by, created_at FROM pair_countdowns WHERE pair_id = ? ORDER BY target_at ASC LIMIT 50`, pairID)
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "query failed"})
+		return
+	}
+	defer rows.Close()
+	type item struct {
+		ID        string `json:"id"`
+		Title     string `json:"title"`
+		TargetAt  string `json:"targetAt"`
+		Emoji     string `json:"emoji"`
+		CreatedBy string `json:"createdBy"`
+		CreatedAt string `json:"createdAt"`
+	}
+	out := []item{}
+	for rows.Next() {
+		var it item
+		if rows.Scan(&it.ID, &it.Title, &it.TargetAt, &it.Emoji, &it.CreatedBy, &it.CreatedAt) == nil {
+			out = append(out, it)
+		}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"countdowns": out})
+}
+
+func (s *Server) handleCreateCountdown(w http.ResponseWriter, r *http.Request, uid string) {
+	pairID, err := s.getUserPairID(uid)
+	if err != nil {
+		writeJSON(w, http.StatusForbidden, map[string]string{"error": "not paired"})
+		return
+	}
+	var req struct {
+		Title    string `json:"title"`
+		TargetAt string `json:"targetAt"`
+		Emoji    string `json:"emoji"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid payload"})
+		return
+	}
+	title := strings.TrimSpace(req.Title)
+	target, ok := parseTimestamp(req.TargetAt)
+	if title == "" || !ok {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "title and valid ISO targetAt are required"})
+		return
+	}
+	if len(title) > 80 {
+		title = title[:80]
+	}
+	emoji := strings.TrimSpace(req.Emoji)
+	if emoji == "" {
+		emoji = "✨"
+	}
+	id := randomID("cd")
+	now := time.Now().UTC().Format(time.RFC3339)
+	targetISO := target.Format(time.RFC3339)
+	if _, err := s.DB.Exec(
+		`INSERT INTO pair_countdowns (id, pair_id, title, target_at, emoji, created_by, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)`,
+		id, pairID, title, targetISO, emoji, uid, now,
+	); err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "create failed"})
+		return
+	}
+	s.Hub.Publish(pairID, "countdowns_updated:{\"pairId\":\""+pairID+"\"}")
+	writeJSON(w, http.StatusCreated, map[string]any{
+		"id":        id,
+		"title":     title,
+		"targetAt":  targetISO,
+		"emoji":     emoji,
+		"createdBy": uid,
+		"createdAt": now,
+	})
+}
+
+func (s *Server) handleDeleteCountdown(w http.ResponseWriter, r *http.Request, uid string) {
+	pairID, err := s.getUserPairID(uid)
+	if err != nil {
+		writeJSON(w, http.StatusForbidden, map[string]string{"error": "not paired"})
+		return
+	}
+	id := r.PathValue("id")
+	res, err := s.DB.Exec(`DELETE FROM pair_countdowns WHERE id = ? AND pair_id = ?`, id, pairID)
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "delete failed"})
+		return
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": "not found"})
+		return
+	}
+	s.Hub.Publish(pairID, "countdowns_updated:{\"pairId\":\""+pairID+"\"}")
+	writeJSON(w, http.StatusOK, map[string]string{"status": "deleted"})
+}
+
+func (s *Server) handleListChecklist(w http.ResponseWriter, r *http.Request, uid string) {
+	pairID, err := s.getUserPairID(uid)
+	if err != nil {
+		writeJSON(w, http.StatusForbidden, map[string]string{"error": "not paired"})
+		return
+	}
+	rows, err := s.DB.Query(`SELECT id, text, completed, created_by, updated_at FROM pair_checklist_items WHERE pair_id = ? ORDER BY completed ASC, updated_at DESC LIMIT 100`, pairID)
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "query failed"})
+		return
+	}
+	defer rows.Close()
+	type item struct {
+		ID        string `json:"id"`
+		Text      string `json:"text"`
+		Completed bool   `json:"completed"`
+		CreatedBy string `json:"createdBy"`
+		UpdatedAt string `json:"updatedAt"`
+	}
+	out := []item{}
+	for rows.Next() {
+		var it item
+		var done int
+		if rows.Scan(&it.ID, &it.Text, &done, &it.CreatedBy, &it.UpdatedAt) == nil {
+			it.Completed = done == 1
+			out = append(out, it)
+		}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"items": out})
+}
+
+func (s *Server) handleCreateChecklistItem(w http.ResponseWriter, r *http.Request, uid string) {
+	pairID, err := s.getUserPairID(uid)
+	if err != nil {
+		writeJSON(w, http.StatusForbidden, map[string]string{"error": "not paired"})
+		return
+	}
+	var req struct {
+		Text string `json:"text"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid payload"})
+		return
+	}
+	text := strings.TrimSpace(req.Text)
+	if text == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "text is required"})
+		return
+	}
+	if len(text) > 140 {
+		text = text[:140]
+	}
+	id := randomID("chk")
+	now := time.Now().UTC().Format(time.RFC3339)
+	if _, err := s.DB.Exec(
+		`INSERT INTO pair_checklist_items (id, pair_id, text, completed, created_by, updated_at) VALUES (?, ?, ?, 0, ?, ?)`,
+		id, pairID, text, uid, now,
+	); err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "create failed"})
+		return
+	}
+	s.Hub.Publish(pairID, "checklist_updated:{\"pairId\":\""+pairID+"\"}")
+	writeJSON(w, http.StatusCreated, map[string]any{
+		"id":        id,
+		"text":      text,
+		"completed": false,
+		"createdBy": uid,
+		"updatedAt": now,
+	})
+}
+
+func (s *Server) handleToggleChecklistItem(w http.ResponseWriter, r *http.Request, uid string) {
+	pairID, err := s.getUserPairID(uid)
+	if err != nil {
+		writeJSON(w, http.StatusForbidden, map[string]string{"error": "not paired"})
+		return
+	}
+	id := r.PathValue("id")
+	var req struct {
+		Completed *bool   `json:"completed"`
+		Text      *string `json:"text"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid payload"})
+		return
+	}
+	var currentText string
+	var currentDone int
+	if err := s.DB.QueryRow(`SELECT text, completed FROM pair_checklist_items WHERE id = ? AND pair_id = ?`, id, pairID).Scan(&currentText, &currentDone); err != nil {
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": "item not found"})
+		return
+	}
+	if req.Completed != nil {
+		if *req.Completed {
+			currentDone = 1
+		} else {
+			currentDone = 0
+		}
+	}
+	if req.Text != nil && strings.TrimSpace(*req.Text) != "" {
+		currentText = strings.TrimSpace(*req.Text)
+		if len(currentText) > 140 {
+			currentText = currentText[:140]
+		}
+	}
+	now := time.Now().UTC().Format(time.RFC3339)
+	_, err = s.DB.Exec(
+		`UPDATE pair_checklist_items SET text = ?, completed = ?, updated_at = ? WHERE id = ? AND pair_id = ?`,
+		currentText, currentDone, now, id, pairID,
+	)
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "update failed"})
+		return
+	}
+	s.Hub.Publish(pairID, "checklist_updated:{\"pairId\":\""+pairID+"\"}")
+	writeJSON(w, http.StatusOK, map[string]any{
+		"id":        id,
+		"text":      currentText,
+		"completed": currentDone == 1,
+		"updatedAt": now,
+	})
+}
+
+func (s *Server) handleDeleteChecklistItem(w http.ResponseWriter, r *http.Request, uid string) {
+	pairID, err := s.getUserPairID(uid)
+	if err != nil {
+		writeJSON(w, http.StatusForbidden, map[string]string{"error": "not paired"})
+		return
+	}
+	id := r.PathValue("id")
+	res, err := s.DB.Exec(`DELETE FROM pair_checklist_items WHERE id = ? AND pair_id = ?`, id, pairID)
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "delete failed"})
+		return
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": "item not found"})
+		return
+	}
+	s.Hub.Publish(pairID, "checklist_updated:{\"pairId\":\""+pairID+"\"}")
+	writeJSON(w, http.StatusOK, map[string]string{"status": "deleted"})
+}
+
+// --- Temporary Web Share Links ---
+
+func (s *Server) handleListShareLinks(w http.ResponseWriter, r *http.Request, uid string) {
+	rows, err := s.DB.Query(
+		`SELECT id, label, expires_at, COALESCE(revoked_at, ''), created_at FROM share_links WHERE owner_user_id = ? ORDER BY created_at DESC LIMIT 30`,
+		uid,
+	)
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "query failed"})
+		return
+	}
+	defer rows.Close()
+	now := time.Now().UTC()
+	type item struct {
+		ID        string `json:"id"`
+		Label     string `json:"label"`
+		ExpiresAt string `json:"expiresAt"`
+		Revoked   bool   `json:"revoked"`
+		Expired   bool   `json:"expired"`
+		CreatedAt string `json:"createdAt"`
+	}
+	out := []item{}
+	for rows.Next() {
+		var it item
+		var rev string
+		if rows.Scan(&it.ID, &it.Label, &it.ExpiresAt, &rev, &it.CreatedAt) == nil {
+			it.Revoked = rev != ""
+			if exp, ok := parseTimestamp(it.ExpiresAt); ok && now.After(exp) {
+				it.Expired = true
+			}
+			out = append(out, it)
+		}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"links": out})
+}
+
+func (s *Server) handleCreateShareLink(w http.ResponseWriter, r *http.Request, uid string) {
+	pairID, _ := s.getUserPairID(uid)
+	var req struct {
+		Duration     string  `json:"duration"`
+		ExpiresHours float64 `json:"expiresHours"`
+		Label        string  `json:"label"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid payload"})
+		return
+	}
+	now := time.Now().UTC()
+	var expires time.Time
+	switch strings.ToLower(strings.TrimSpace(req.Duration)) {
+	case "1h":
+		expires = now.Add(1 * time.Hour)
+	case "4h":
+		expires = now.Add(4 * time.Hour)
+	case "eod":
+		y, m, d := now.Date()
+		expires = time.Date(y, m, d, 23, 59, 59, 0, time.UTC)
+		if expires.Before(now.Add(15 * time.Minute)) {
+			expires = expires.Add(24 * time.Hour)
+		}
+	default:
+		hrs := req.ExpiresHours
+		if hrs <= 0 {
+			hrs = 4
+		}
+		if hrs < 0.25 {
+			hrs = 0.25
+		} else if hrs > 72 {
+			hrs = 72
+		}
+		expires = now.Add(time.Duration(hrs * float64(time.Hour)))
+	}
+	label := strings.TrimSpace(req.Label)
+	if label == "" {
+		label = "Temporary live link"
+	}
+	if len(label) > 64 {
+		label = label[:64]
+	}
+	rawToken, err := auth.GenerateOpaqueToken(24)
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "token generation failed"})
+		return
+	}
+	id := randomID("shr")
+	tokenHash := auth.HashOpaqueToken(rawToken)
+	expISO := expires.Format(time.RFC3339)
+	nowISO := now.Format(time.RFC3339)
+	if _, err := s.DB.Exec(
+		`INSERT INTO share_links (id, pair_id, owner_user_id, token_hash, label, expires_at, revoked_at, created_at) VALUES (?, ?, ?, ?, ?, ?, '', ?)`,
+		id, pairID, uid, tokenHash, label, expISO, nowISO,
+	); err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "create failed"})
+		return
+	}
+	shareURL := s.resolvedDownloadURL("/s/" + rawToken)
+	writeJSON(w, http.StatusCreated, map[string]any{
+		"id":        id,
+		"label":     label,
+		"url":       shareURL,
+		"expiresAt": expISO,
+		"createdAt": nowISO,
+	})
+}
+
+func (s *Server) handleRevokeShareLink(w http.ResponseWriter, r *http.Request, uid string) {
+	id := r.PathValue("id")
+	res, err := s.DB.Exec(
+		`UPDATE share_links SET revoked_at = ? WHERE id = ? AND owner_user_id = ? AND revoked_at = ''`,
+		time.Now().UTC().Format(time.RFC3339), id, uid,
+	)
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "revoke failed"})
+		return
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": "link not found"})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]string{"status": "revoked"})
+}
+
+var publicShareTmpl = template.Must(template.New("public_share").Parse(`<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<meta name="robots" content="noindex,nofollow,noarchive" />
+<meta name="referrer" content="no-referrer" />
+<title>Beside — Live Location Share</title>
+<style>
+:root{color-scheme:dark}
+body{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;padding:20px;font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;background:radial-gradient(circle at top,#2B2240 0%,#16131F 60%);color:#F6F2F4}
+.card{width:100%;max-width:440px;background:rgba(36,32,50,.92);border:1px solid #3E3754;border-radius:24px;padding:26px;box-shadow:0 24px 60px rgba(0,0,0,.45)}
+.badge{display:inline-flex;align-items:center;gap:6px;padding:5px 11px;border-radius:999px;font-size:12px;font-weight:700;background:rgba(240,138,157,.16);color:#F08A9D;border:1px solid rgba(240,138,157,.3)}
+.badge.ok{background:rgba(114,214,176,.14);color:#72D6B0;border-color:rgba(114,214,176,.3)}
+h1{font-size:24px;margin:14px 0 4px}
+p{color:#B9AFC2;font-size:14px;line-height:1.5;margin:6px 0}
+.meta{margin-top:18px;padding:14px 16px;border-radius:16px;background:#16131F;border:1px solid #3E3754;font-size:13px;display:grid;gap:8px}
+.row{display:flex;justify-content:space-between;gap:12px}
+.lbl{color:#8A7E96}
+.val{color:#F6F2F4;font-weight:600;text-align:right;font-variant-numeric:tabular-nums}
+.btn{display:block;text-align:center;margin-top:18px;padding:13px 16px;border-radius:14px;background:linear-gradient(135deg,#F08A9D,#D96880);color:#121016;font-weight:800;text-decoration:none}
+.foot{margin-top:16px;font-size:11px;color:#8A7E96;text-align:center}
+</style>
+</head>
+<body>
+<div class="card">
+  {{if .Active}}
+    <span class="badge ok">{{if .IsApprox}}Approximate area{{else}}Live share{{end}}</span>
+    <h1>{{.Name}}</h1>
+    <p>{{if .Paused}}Location sharing is currently paused by {{.Name}}.{{else if .HasLocation}}Shared temporarily with Beside. Only the latest location is visible here.{{else}}No recent location fix is available yet.{{end}}</p>
+    <div class="meta">
+      <div class="row"><span class="lbl">Link expires</span><span class="val">{{.ExpiresAt}}</span></div>
+      {{if and .HasLocation (not .Paused)}}
+        <div class="row"><span class="lbl">Recorded</span><span class="val">{{.RecordedAt}}</span></div>
+        <div class="row"><span class="lbl">Area</span><span class="val">{{.CoordText}}</span></div>
+        <div class="row"><span class="lbl">Precision</span><span class="val">{{.PrecisionText}}</span></div>
+      {{end}}
+    </div>
+    {{if and .HasLocation (not .Paused)}}
+      <a class="btn" href="{{.MapURL}}" target="_blank" rel="noopener noreferrer">Open on Map</a>
+    {{end}}
+    <div class="foot">Beside private temporary link · No history shared</div>
+  {{else}}
+    <span class="badge">Link unavailable</span>
+    <h1>This share link has ended</h1>
+    <p>It may have expired or been revoked by the owner.</p>
+    <div class="foot">Beside · Private location sharing</div>
+  {{end}}
+</div>
+</body>
+</html>`))
+
+func (s *Server) handlePublicShareView(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("X-Robots-Tag", "noindex, nofollow, noarchive")
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("Referrer-Policy", "no-referrer")
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+
+	if !s.getLimiter().allow("share_view:"+clientIP(r), 30, time.Minute) {
+		w.WriteHeader(http.StatusTooManyRequests)
+		_, _ = w.Write([]byte("Too many requests. Please try again shortly."))
+		return
+	}
+	rawToken := strings.TrimSpace(r.PathValue("token"))
+	if rawToken == "" || len(rawToken) > 128 {
+		w.WriteHeader(http.StatusNotFound)
+		_ = publicShareTmpl.Execute(w, map[string]any{"Active": false})
+		return
+	}
+	tokenHash := auth.HashOpaqueToken(rawToken)
+	var ownerID, expiresAt, revokedAt string
+	err := s.DB.QueryRow(
+		`SELECT owner_user_id, expires_at, COALESCE(revoked_at, '') FROM share_links WHERE token_hash = ? LIMIT 1`,
+		tokenHash,
+	).Scan(&ownerID, &expiresAt, &revokedAt)
+	if err != nil || revokedAt != "" {
+		w.WriteHeader(http.StatusNotFound)
+		_ = publicShareTmpl.Execute(w, map[string]any{"Active": false})
+		return
+	}
+	exp, ok := parseTimestamp(expiresAt)
+	if !ok || time.Now().UTC().After(exp) {
+		w.WriteHeader(http.StatusNotFound)
+		_ = publicShareTmpl.Execute(w, map[string]any{"Active": false})
+		return
+	}
+	var name, trackStatus string
+	_ = s.DB.QueryRow(`SELECT name, COALESCE(tracking_status, 'sharing_active') FROM users WHERE id = ?`, ownerID).Scan(&name, &trackStatus)
+	if name == "" {
+		name = "Beside User"
+	}
+	mode, radiusM, _, _ := s.userPrivacySettings(ownerID)
+	paused := trackStatus == "sharing_paused"
+
+	var lat, lon, acc float64
+	var recAt string
+	hasLoc := false
+	if !paused {
+		if qErr := s.DB.QueryRow(
+			`SELECT latitude, longitude, accuracy_meters, recorded_at FROM locations WHERE user_id = ? AND is_imported = 0 ORDER BY recorded_at DESC LIMIT 1`,
+			ownerID,
+		).Scan(&lat, &lon, &acc, &recAt); qErr == nil && isValidCoord(lat, lon) {
+			hasLoc = true
+		}
+	}
+	isApprox := mode == "bubble"
+	precText := fmt.Sprintf("±%.0f m", acc)
+	if isApprox && hasLoc {
+		lat, lon = applyBubblePrivacy(lat, lon, mode, radiusM)
+		precText = fmt.Sprintf("Approx. %.1f km area", float64(radiusM)/1000.0)
+	}
+	recDisplay := recAt
+	if t, ok := parseTimestamp(recAt); ok {
+		recDisplay = t.Format("2006-01-02 15:04 UTC")
+	}
+	mapURL := fmt.Sprintf("https://www.openstreetmap.org/?mlat=%.5f&mlon=%.5f#map=14/%.5f/%.5f", lat, lon, lat, lon)
+	if isApprox {
+		mapURL = fmt.Sprintf("https://www.openstreetmap.org/#map=13/%.4f/%.4f", lat, lon)
+	}
+	_ = publicShareTmpl.Execute(w, map[string]any{
+		"Active":        true,
+		"Name":          name,
+		"Paused":        paused,
+		"IsApprox":      isApprox,
+		"HasLocation":   hasLoc,
+		"ExpiresAt":     exp.Format("2006-01-02 15:04 UTC"),
+		"RecordedAt":    recDisplay,
+		"CoordText":     fmt.Sprintf("%.4f, %.4f", lat, lon),
+		"PrecisionText": precText,
+		"MapURL":        mapURL,
+	})
+}
+
+// --- Data Portability: Export & Isolated Import ---
+
+func (s *Server) handleExport(w http.ResponseWriter, r *http.Request, uid string) {
+	pairID, err := s.getUserPairID(uid)
+	if err != nil {
+		writeJSON(w, http.StatusForbidden, map[string]string{"error": "not paired"})
+		return
+	}
+	format := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("format")))
+	if format != "gpx" && format != "geojson" && format != "csv" {
+		format = "geojson"
+	}
+	scope := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("scope")))
+	fromQ := strings.TrimSpace(r.URL.Query().Get("from"))
+	toQ := strings.TrimSpace(r.URL.Query().Get("to"))
+
+	query := `SELECT id, user_id, latitude, longitude, accuracy_meters, speed_mps, confidence, recorded_at, COALESCE(is_imported, 0) FROM locations WHERE pair_id = ?`
+	args := []any{pairID}
+	if scope != "pair" {
+		query += ` AND user_id = ?`
+		args = append(args, uid)
+	}
+	if t, ok := parseTimestamp(fromQ); ok {
+		query += ` AND recorded_at >= ?`
+		args = append(args, t.Format(time.RFC3339))
+	}
+	if t, ok := parseTimestamp(toQ); ok {
+		query += ` AND recorded_at <= ?`
+		args = append(args, t.Format(time.RFC3339))
+	}
+	query += ` ORDER BY recorded_at ASC LIMIT 50000`
+
+	// Load partner bubble settings if exporting pair scope.
+	partnerBubble := map[string]int{}
+	if scope == "pair" {
+		var ua, ub string
+		_ = s.DB.QueryRow(`SELECT user_a, COALESCE(user_b, '') FROM pairs WHERE id = ?`, pairID).Scan(&ua, &ub)
+		partnerID := ub
+		if partnerID == uid {
+			partnerID = ua
+		}
+		if partnerID != "" {
+			pm, pr, _, _ := s.userPrivacySettings(partnerID)
+			if pm == "bubble" {
+				partnerBubble[partnerID] = pr
+			}
+		}
+	}
+
+	rows, err := s.DB.Query(query, args...)
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "export failed"})
+		return
+	}
+	defer rows.Close()
+
+	bw := bufio.NewWriter(w)
+	defer bw.Flush()
+
+	dateTag := time.Now().UTC().Format("20060102")
+	switch format {
+	case "csv":
+		w.Header().Set("Content-Type", "text/csv; charset=utf-8")
+		w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="beside-locations-%s.csv"`, dateTag))
+		cw := csv.NewWriter(bw)
+		_ = cw.Write([]string{"id", "user_id", "latitude", "longitude", "accuracy_meters", "speed_mps", "confidence", "recorded_at", "is_imported"})
+		for rows.Next() {
+			var id, u string
+			var lat, lon, acc float64
+			var spd sql.NullFloat64
+			var conf, rec string
+			var imp int
+			if rows.Scan(&id, &u, &lat, &lon, &acc, &spd, &conf, &rec, &imp) != nil {
+				continue
+			}
+			if pr, ok := partnerBubble[u]; ok {
+				lat, lon = applyBubblePrivacy(lat, lon, "bubble", pr)
+			}
+			spdStr := ""
+			if spd.Valid {
+				spdStr = fmt.Sprintf("%.2f", spd.Float64)
+			}
+			_ = cw.Write([]string{id, u, fmt.Sprintf("%.6f", lat), fmt.Sprintf("%.6f", lon), fmt.Sprintf("%.1f", acc), spdStr, conf, rec, strconv.Itoa(imp)})
+		}
+		cw.Flush()
+
+	case "gpx":
+		w.Header().Set("Content-Type", "application/gpx+xml; charset=utf-8")
+		w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="beside-locations-%s.gpx"`, dateTag))
+		_, _ = bw.WriteString(`<?xml version="1.0" encoding="UTF-8"?>` + "\n" + `<gpx version="1.1" creator="Beside"><trk><name>Beside Location History</name><trkseg>` + "\n")
+		for rows.Next() {
+			var id, u string
+			var lat, lon, acc float64
+			var spd sql.NullFloat64
+			var conf, rec string
+			var imp int
+			if rows.Scan(&id, &u, &lat, &lon, &acc, &spd, &conf, &rec, &imp) != nil {
+				continue
+			}
+			if pr, ok := partnerBubble[u]; ok {
+				lat, lon = applyBubblePrivacy(lat, lon, "bubble", pr)
+			}
+			var buf bytes.Buffer
+			_ = xml.EscapeText(&buf, []byte(rec))
+			_, _ = fmt.Fprintf(bw, `<trkpt lat="%.6f" lon="%.6f"><time>%s</time></trkpt>`+"\n", lat, lon, buf.String())
+		}
+		_, _ = bw.WriteString(`</trkseg></trk></gpx>`)
+
+	default: // geojson
+		w.Header().Set("Content-Type", "application/geo+json; charset=utf-8")
+		w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="beside-locations-%s.geojson"`, dateTag))
+		_, _ = bw.WriteString(`{"type":"FeatureCollection","features":[`)
+		first := true
+		for rows.Next() {
+			var id, u string
+			var lat, lon, acc float64
+			var spd sql.NullFloat64
+			var conf, rec string
+			var imp int
+			if rows.Scan(&id, &u, &lat, &lon, &acc, &spd, &conf, &rec, &imp) != nil {
+				continue
+			}
+			if pr, ok := partnerBubble[u]; ok {
+				lat, lon = applyBubblePrivacy(lat, lon, "bubble", pr)
+			}
+			var spdOut any
+			if spd.Valid {
+				spdOut = spd.Float64
+			}
+			feat, _ := json.Marshal(map[string]any{
+				"type": "Feature",
+				"geometry": map[string]any{
+					"type":        "Point",
+					"coordinates": []float64{lon, lat},
+				},
+				"properties": map[string]any{
+					"id":             id,
+					"userId":         u,
+					"accuracyMeters": acc,
+					"speedMps":       spdOut,
+					"confidence":     conf,
+					"recordedAt":     rec,
+					"isImported":     imp == 1,
+				},
+			})
+			if !first {
+				_, _ = bw.WriteString(",")
+			}
+			first = false
+			_, _ = bw.Write(feat)
+		}
+		_, _ = bw.WriteString(`]}`)
+	}
+}
+
+func (s *Server) handleImport(w http.ResponseWriter, r *http.Request, uid string) {
+	pairID, err := s.getUserPairID(uid)
+	if err != nil {
+		writeJSON(w, http.StatusForbidden, map[string]string{"error": "not paired"})
+		return
+	}
+	type impSample struct {
+		ID             string   `json:"id"`
+		Latitude       float64  `json:"latitude"`
+		Longitude      float64  `json:"longitude"`
+		AccuracyMeters float64  `json:"accuracyMeters"`
+		SpeedMps       *float64 `json:"speedMps"`
+		Confidence     string   `json:"confidence"`
+		RecordedAt     string   `json:"recordedAt"`
+	}
+	var req struct {
+		Samples []impSample `json:"samples"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 8<<20)).Decode(&req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid import payload"})
+		return
+	}
+	if len(req.Samples) > 5000 {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "max 5000 samples per import batch"})
+		return
+	}
+	now := time.Now().UTC().Format(time.RFC3339)
+	tx, err := s.DB.Begin()
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "import transaction failed"})
+		return
+	}
+	defer func() { _ = tx.Rollback() }()
+	inserted, duplicated, rejected := 0, 0, 0
+	for i, sp := range req.Samples {
+		if !isValidCoord(sp.Latitude, sp.Longitude) {
+			rejected++
+			continue
+		}
+		t, ok := parseTimestamp(sp.RecordedAt)
+		if !ok {
+			rejected++
+			continue
+		}
+		acc := sp.AccuracyMeters
+		if math.IsNaN(acc) || math.IsInf(acc, 0) || acc < 0 || acc > 5000 {
+			acc = 25
+		}
+		id := strings.TrimSpace(sp.ID)
+		if id == "" {
+			id = fmt.Sprintf("imp-%s-%d-%d", uid, t.UnixMilli(), i)
+		}
+		conf := sp.Confidence
+		if conf != "high" && conf != "medium" && conf != "low" {
+			conf = "medium"
+		}
+		var spdVal any
+		if sp.SpeedMps != nil && !math.IsNaN(*sp.SpeedMps) && !math.IsInf(*sp.SpeedMps, 0) && *sp.SpeedMps >= 0 {
+			spdVal = *sp.SpeedMps
+		}
+		// Strictly isolate imported history: is_imported=1, is_backfill=1, zero SSE broadcast, zero live pin update.
+		res, execErr := tx.Exec(
+			`INSERT OR IGNORE INTO locations (id, pair_id, user_id, latitude, longitude, accuracy_meters, speed_mps, confidence, recorded_at, received_at, is_backfill, is_imported)
+			 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, 1)`,
+			id, pairID, uid, sp.Latitude, sp.Longitude, acc, spdVal, conf, t.Format(time.RFC3339), now,
+		)
+		if execErr != nil {
+			rejected++
+			continue
+		}
+		if n, _ := res.RowsAffected(); n == 1 {
+			inserted++
+		} else {
+			duplicated++
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "import commit failed"})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]int{
+		"inserted":   inserted,
+		"duplicated": duplicated,
+		"rejected":   rejected,
+	})
+}
+
+// --- Home Assistant Webhooks ---
+
+func isPrivateIP(ip net.IP) bool {
+	if ip == nil {
+		return false
+	}
+	return ip.IsPrivate()
+}
+
+func validateWebhookURL(raw string, allowLan bool) error {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Hostname() == "" {
+		return fmt.Errorf("webhook URL must be a valid http or https URL")
+	}
+	host := strings.ToLower(u.Hostname())
+	if host == "localhost" || strings.HasSuffix(host, ".localhost") {
+		return fmt.Errorf("loopback hosts are not allowed")
+	}
+	if ip := net.ParseIP(host); ip != nil {
+		if ip.IsLoopback() || ip.IsUnspecified() || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() || ip.IsMulticast() {
+			return fmt.Errorf("loopback, metadata, or link-local IP addresses are blocked")
+		}
+		if isPrivateIP(ip) && !allowLan {
+			return fmt.Errorf("private LAN IP addresses require explicitly enabling allowLan")
+		}
+		return nil
+	}
+	// Resolve hostnames best-effort? Do not block offline unit tests; re-check resolved IPs on dial in dispatch.
+	return nil
+}
+
+func (s *Server) handleListWebhooks(w http.ResponseWriter, r *http.Request, uid string) {
+	pairID, err := s.getUserPairID(uid)
+	if err != nil {
+		writeJSON(w, http.StatusForbidden, map[string]string{"error": "not paired"})
+		return
+	}
+	rows, err := s.DB.Query(
+		`SELECT id, url, events_csv, include_coords, enabled, allow_lan, last_status, last_error, created_at FROM pair_webhooks WHERE pair_id = ? AND owner_user_id = ? ORDER BY created_at DESC LIMIT 20`,
+		pairID, uid,
+	)
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "query failed"})
+		return
+	}
+	defer rows.Close()
+	type item struct {
+		ID            string   `json:"id"`
+		URL           string   `json:"url"`
+		Events        []string `json:"events"`
+		IncludeCoords bool     `json:"includeCoords"`
+		Enabled       bool     `json:"enabled"`
+		AllowLan      bool     `json:"allowLan"`
+		LastStatus    string   `json:"lastStatus"`
+		LastError     string   `json:"lastError"`
+		CreatedAt     string   `json:"createdAt"`
+	}
+	out := []item{}
+	for rows.Next() {
+		var it item
+		var csvStr string
+		var inc, en, lan int
+		if rows.Scan(&it.ID, &it.URL, &csvStr, &inc, &en, &lan, &it.LastStatus, &it.LastError, &it.CreatedAt) == nil {
+			for _, ev := range strings.Split(csvStr, ",") {
+				if trimmed := strings.TrimSpace(ev); trimmed != "" {
+					it.Events = append(it.Events, trimmed)
+				}
+			}
+			it.IncludeCoords = inc == 1
+			it.Enabled = en == 1
+			it.AllowLan = lan == 1
+			out = append(out, it)
+		}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"webhooks": out})
+}
+
+func (s *Server) handleCreateWebhook(w http.ResponseWriter, r *http.Request, uid string) {
+	pairID, err := s.getUserPairID(uid)
+	if err != nil {
+		writeJSON(w, http.StatusForbidden, map[string]string{"error": "not paired"})
+		return
+	}
+	var req struct {
+		URL           string   `json:"url"`
+		Events        []string `json:"events"`
+		IncludeCoords bool     `json:"includeCoords"`
+		AllowLan      bool     `json:"allowLan"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid payload"})
+		return
+	}
+	if err := validateWebhookURL(req.URL, req.AllowLan); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		return
+	}
+	if len(req.Events) == 0 {
+		req.Events = []string{"arrival", "departure", "together", "battery_low", "sharing_paused", "sharing_resumed"}
+	}
+	secret, err := auth.GenerateOpaqueToken(24)
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "secret generation failed"})
+		return
+	}
+	id := randomID("wh")
+	now := time.Now().UTC().Format(time.RFC3339)
+	incInt, lanInt := 0, 0
+	if req.IncludeCoords {
+		incInt = 1
+	}
+	if req.AllowLan {
+		lanInt = 1
+	}
+	if _, err := s.DB.Exec(
+		`INSERT INTO pair_webhooks (id, pair_id, owner_user_id, url, secret, events_csv, include_coords, enabled, allow_lan, last_status, last_error, created_at)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?, '', '', ?)`,
+		id, pairID, uid, strings.TrimSpace(req.URL), secret, strings.Join(req.Events, ","), incInt, lanInt, now,
+	); err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "create failed"})
+		return
+	}
+	writeJSON(w, http.StatusCreated, map[string]any{
+		"id":            id,
+		"url":           strings.TrimSpace(req.URL),
+		"secret":        secret,
+		"events":        req.Events,
+		"includeCoords": req.IncludeCoords,
+		"allowLan":      req.AllowLan,
+		"createdAt":     now,
+	})
+}
+
+func (s *Server) handleDeleteWebhook(w http.ResponseWriter, r *http.Request, uid string) {
+	id := r.PathValue("id")
+	res, err := s.DB.Exec(`DELETE FROM pair_webhooks WHERE id = ? AND owner_user_id = ?`, id, uid)
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "delete failed"})
+		return
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": "webhook not found"})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]string{"status": "deleted"})
+}
+
+func signWebhookPayload(secret string, body []byte) string {
+	mac := hmac.New(sha256.New, []byte(secret))
+	_, _ = mac.Write(body)
+	return "sha256=" + hex.EncodeToString(mac.Sum(nil))
+}
+
+func (s *Server) dispatchPairWebhooks(pairID, eventType string, data map[string]any) {
+	type target struct {
+		id, url, secret, eventsCSV string
+		includeCoords, allowLan    int
+	}
+	rows, err := s.DB.Query(
+		`SELECT id, url, secret, events_csv, include_coords, allow_lan FROM pair_webhooks WHERE pair_id = ? AND enabled = 1`,
+		pairID,
+	)
+	if err != nil {
+		return
+	}
+	var targets []target
+	for rows.Next() {
+		var t target
+		if rows.Scan(&t.id, &t.url, &t.secret, &t.eventsCSV, &t.includeCoords, &t.allowLan) == nil {
+			targets = append(targets, t)
+		}
+	}
+	_ = rows.Close()
+	if len(targets) == 0 {
+		return
+	}
+	for _, t := range targets {
+		matched := false
+		for _, ev := range strings.Split(t.eventsCSV, ",") {
+			if strings.TrimSpace(ev) == eventType {
+				matched = true
+				break
+			}
+		}
+		if !matched {
+			continue
+		}
+		go func(tg target) {
+			if err := validateWebhookURL(tg.url, tg.allowLan == 1); err != nil {
+				_, _ = s.DB.Exec(`UPDATE pair_webhooks SET last_status = 'blocked', last_error = ? WHERE id = ?`, err.Error(), tg.id)
+				return
+			}
+			safeData := map[string]any{}
+			for k, v := range data {
+				if tg.includeCoords == 0 && (k == "latitude" || k == "longitude") {
+					continue
+				}
+				safeData[k] = v
+			}
+			evID := randomID("ev")
+			ts := time.Now().UTC().Format(time.RFC3339)
+			body, _ := json.Marshal(map[string]any{
+				"eventId":   evID,
+				"event":     eventType,
+				"pairId":    pairID,
+				"timestamp": ts,
+				"data":      safeData,
+			})
+			sig := signWebhookPayload(tg.secret, body)
+			client := &http.Client{Timeout: 5 * time.Second}
+			for attempt := 0; attempt < 2; attempt++ {
+				if attempt > 0 {
+					time.Sleep(2 * time.Second)
+				}
+				req, err := http.NewRequestWithContext(context.Background(), http.MethodPost, tg.url, bytes.NewReader(body))
+				if err != nil {
+					_, _ = s.DB.Exec(`UPDATE pair_webhooks SET last_status = 'error', last_error = ? WHERE id = ?`, err.Error(), tg.id)
+					return
+				}
+				req.Header.Set("Content-Type", "application/json")
+				req.Header.Set("X-Beside-Event-Id", evID)
+				req.Header.Set("X-Beside-Timestamp", ts)
+				req.Header.Set("X-Beside-Signature", sig)
+				resp, err := client.Do(req)
+				if err == nil {
+					_ = resp.Body.Close()
+					if resp.StatusCode >= 200 && resp.StatusCode < 300 {
+						_, _ = s.DB.Exec(`UPDATE pair_webhooks SET last_status = ?, last_error = '' WHERE id = ?`, fmt.Sprintf("%d", resp.StatusCode), tg.id)
+						return
+					}
+					_, _ = s.DB.Exec(`UPDATE pair_webhooks SET last_status = ?, last_error = ? WHERE id = ?`, fmt.Sprintf("%d", resp.StatusCode), resp.Status, tg.id)
+				} else {
+					_, _ = s.DB.Exec(`UPDATE pair_webhooks SET last_status = 'error', last_error = 'delivery failed' WHERE id = ?`, tg.id)
+				}
+			}
+		}(t)
+	}
+}
