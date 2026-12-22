@@ -6,9 +6,11 @@ import {
   ArrowLeft,
   BatteryWarning,
   Bell,
+  BellOff,
   Check,
   CheckCheck,
   Clock,
+  HeartHandshake,
   MapPin,
   ShieldAlert,
   ShieldCheck,
@@ -17,12 +19,25 @@ import { useTheme } from '../src/theme/ThemeProvider';
 import { useAppStore } from '../src/stores/useAppStore';
 import { SurfaceCard } from '../src/components/SurfaceCard';
 import { SnappyPressable } from '../src/components/SnappyPressable';
-import { formatRelativeTime } from '../src/utils/format';
+import { formatLocalDateKey, formatRelativeTime } from '../src/utils/format';
 import { useNow } from '../src/hooks/useNow';
-import { fontForLang, getTranslations, localizeSystemEventText } from '../src/i18n/translations';
+import {
+  fontForLang,
+  getTranslations,
+  localizeSystemEventText,
+} from '../src/i18n/translations';
 import { PairAlert } from '../src/types/domain';
 
 type AlertFilter = 'all' | 'geofence' | 'safety' | 'device';
+
+function alertBucketLabel(iso: string, todayKey: string, yesterdayKey: string, isFa: boolean): 'today' | 'yesterday' | 'earlier' {
+  const ms = Date.parse(iso);
+  if (!Number.isFinite(ms)) return 'earlier';
+  const key = formatLocalDateKey(new Date(ms));
+  if (key === todayKey) return 'today';
+  if (key === yesterdayKey) return 'yesterday';
+  return 'earlier';
+}
 
 export default function AlertsScreen() {
   const router = useRouter();
@@ -31,166 +46,178 @@ export default function AlertsScreen() {
   const alerts = useAppStore((s) => s.alerts);
   const markAlertRead = useAppStore((s) => s.markAlertRead);
   const markAllAlertsRead = useAppStore((s) => s.markAllAlertsRead);
-  const unreadCount = alerts.filter((a) => !a.isRead).length;
   const safetyRequestPending = useAppStore((s) => s.safetyRequestPending);
   const acceptSafetyRequest = useAppStore((s) => s.acceptSafetyRequest);
   const snoozeSafetyRequest = useAppStore((s) => s.snoozeSafetyRequest);
   const language = useAppStore((s) => s.language);
   const t = getTranslations(language);
+  const isFa = language === 'fa';
   const nowMs = useNow(15_000);
 
   const [filter, setFilter] = useState<AlertFilter>('all');
 
-  const grouped = useMemo(() => {
-    const placeAlerts = alerts.filter((a) => a.category === 'geofence');
-    const safetyAlerts = alerts.filter(
-      (a) => a.category === 'safety' || a.category === 'check_in',
-    );
-    const deviceAlerts = alerts.filter(
-      (a) => a.category === 'battery' || a.category === 'status',
-    );
-    return { placeAlerts, safetyAlerts, deviceAlerts };
-  }, [alerts]);
+  const unreadCount = useMemo(() => alerts.filter((a) => !a.isRead).length, [alerts]);
 
-  const FILTERS: { key: AlertFilter; label: string }[] = [
-    { key: 'all', label: t.alerts.all },
-    { key: 'geofence', label: t.alerts.places },
-    { key: 'safety', label: t.alerts.safety },
-    { key: 'device', label: t.alerts.device },
+  const counts = useMemo(() => ({
+    all: alerts.length,
+    geofence: alerts.filter((a) => a.category === 'geofence').length,
+    safety: alerts.filter((a) => a.category === 'safety' || a.category === 'check_in').length,
+    device: alerts.filter((a) => a.category === 'battery' || a.category === 'status').length,
+  }), [alerts]);
+
+  const filteredAlerts = useMemo(() => {
+    const sorted = [...alerts].sort((a, b) => Date.parse(b.timestamp) - Date.parse(a.timestamp));
+    if (filter === 'all') return sorted;
+    if (filter === 'geofence') return sorted.filter((a) => a.category === 'geofence');
+    if (filter === 'safety') return sorted.filter((a) => a.category === 'safety' || a.category === 'check_in');
+    return sorted.filter((a) => a.category === 'battery' || a.category === 'status');
+  }, [alerts, filter]);
+
+  const sections = useMemo(() => {
+    const todayKey = formatLocalDateKey(new Date(nowMs));
+    const yDate = new Date(nowMs);
+    yDate.setDate(yDate.getDate() - 1);
+    const yesterdayKey = formatLocalDateKey(yDate);
+
+    const today: PairAlert[] = [];
+    const yesterday: PairAlert[] = [];
+    const earlier: PairAlert[] = [];
+
+    for (const a of filteredAlerts) {
+      const b = alertBucketLabel(a.timestamp, todayKey, yesterdayKey, isFa);
+      if (b === 'today') today.push(a);
+      else if (b === 'yesterday') yesterday.push(a);
+      else earlier.push(a);
+    }
+
+    return [
+      { key: 'today', label: isFa ? 'امروز' : 'Today', items: today },
+      { key: 'yesterday', label: isFa ? 'دیروز' : 'Yesterday', items: yesterday },
+      { key: 'earlier', label: isFa ? 'گذشته' : 'Earlier', items: earlier },
+    ].filter((s) => s.items.length > 0);
+  }, [filteredAlerts, nowMs, isFa]);
+
+  const FILTERS: { key: AlertFilter; label: string; count: number }[] = [
+    { key: 'all', label: t.alerts.all, count: counts.all },
+    { key: 'geofence', label: t.alerts.places, count: counts.geofence },
+    { key: 'safety', label: t.alerts.safety, count: counts.safety },
+    { key: 'device', label: t.alerts.device, count: counts.device },
   ];
 
-  const renderPlaceAlert = (alert: PairAlert) => (
-    <Pressable
-      key={alert.id}
-      onPress={() => markAlertRead(alert.id)}
-      style={[
-        styles.placeBanner,
-        {
-          backgroundColor: alert.isRead
-            ? theme.colors.surface
-            : theme.colors.elevatedSurface,
-          borderColor: alert.isRead
-            ? theme.colors.border
-            : theme.colors.primaryAccent,
-          opacity: alert.isRead ? 0.65 : 1,
-          borderRadius: theme.radii.card,
-        },
-      ]}
-    >
-      <View
-        style={[
-          styles.roundIcon,
-          { backgroundColor: theme.colors.accentSubtle },
-        ]}
-      >
-        <MapPin size={17} color={theme.colors.primaryAccent} />
-      </View>
-      <View style={{ flex: 1, gap: 2 }}>
-        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
-          {!alert.isRead ? (
-            <View
-              style={{
-                width: 7,
-                height: 7,
-                borderRadius: 3.5,
-                backgroundColor: theme.colors.primaryAccent,
-              }}
-            />
-          ) : null}
-          <Text style={{ color: theme.colors.primaryText, fontSize: 14, fontWeight: alert.isRead ? '500' : '700' }}>
-            {alert.title}
-          </Text>
-        </View>
-        <Text style={{ color: theme.colors.secondaryText, fontSize: 12 }}>
-          {alert.description}
-        </Text>
-      </View>
-      <Text style={{ color: theme.colors.muted, fontSize: 11 }}>
-        {formatRelativeTime(alert.timestamp, nowMs, language)}
-      </Text>
-    </Pressable>
-  );
+  const visualForAlert = (alert: PairAlert) => {
+    if (alert.category === 'geofence') {
+      return {
+        color: theme.colors.primaryAccent,
+        bg: theme.colors.accentSubtle,
+        icon: <MapPin size={17} color={theme.colors.primaryAccent} />,
+        tag: isFa ? 'مکان' : 'Place',
+      };
+    }
+    if (alert.category === 'safety' || alert.category === 'check_in') {
+      return {
+        color: theme.colors.partnerWarmth,
+        bg: theme.colors.partnerWarmthSubtle,
+        icon: <HeartHandshake size={17} color={theme.colors.partnerWarmth} />,
+        tag: isFa ? 'ایمنی' : 'Check-in',
+      };
+    }
+    if (alert.category === 'battery') {
+      return {
+        color: theme.colors.warning,
+        bg: theme.colors.warningSubtle,
+        icon: <BatteryWarning size={17} color={theme.colors.warning} />,
+        tag: isFa ? 'باتری' : 'Battery',
+      };
+    }
+    return {
+      color: theme.colors.secondaryAccent,
+      bg: theme.colors.secondaryAccentSubtle,
+      icon:
+        alert.severity === 'warning' ? (
+          <ShieldAlert size={17} color={theme.colors.warning} />
+        ) : (
+          <Bell size={17} color={theme.colors.secondaryAccent} />
+        ),
+      tag: isFa ? 'وضعیت' : 'Status',
+    };
+  };
 
-  const renderSafetyAlert = (alert: PairAlert) => (
-    <Pressable
-      key={alert.id}
-      onPress={() => markAlertRead(alert.id)}
-      style={[
-        styles.safetyStrip,
-        {
-          backgroundColor: alert.isRead
-            ? theme.colors.surface
-            : theme.colors.elevatedSurface,
-          borderLeftColor: alert.isRead
-            ? theme.colors.muted
-            : theme.colors.partnerWarmth,
-          opacity: alert.isRead ? 0.65 : 1,
-          borderRadius: theme.radii.sm,
-        },
-      ]}
-    >
-      <Bell size={15} color={alert.isRead ? theme.colors.muted : theme.colors.partnerWarmth} />
-      <View style={{ flex: 1 }}>
-        <Text style={{ color: theme.colors.primaryText, fontSize: 13, fontWeight: alert.isRead ? '500' : '700' }}>
-          {alert.title}
-        </Text>
-        <Text style={{ color: theme.colors.secondaryText, fontSize: 11 }}>
-          {formatRelativeTime(alert.timestamp, nowMs, language)}
-        </Text>
-      </View>
-    </Pressable>
-  );
-
-  const renderDeviceAlert = (alert: PairAlert) => (
-    <Pressable
-      key={alert.id}
-      onPress={() => markAlertRead(alert.id)}
-      style={[
-        styles.placeBanner,
-        {
-          backgroundColor: alert.isRead
-            ? theme.colors.surface
-            : theme.colors.elevatedSurface,
-          borderColor: alert.isRead
-            ? theme.colors.border
-            : alert.severity === 'warning'
-              ? theme.colors.warning
-              : theme.colors.secondaryAccent,
-          opacity: alert.isRead ? 0.65 : 1,
-          borderRadius: theme.radii.card,
-        },
-      ]}
-    >
-      <View
+  const renderAlertCard = (alert: PairAlert) => {
+    const vis = visualForAlert(alert);
+    const title = localizeSystemEventText(alert.title, language);
+    const description = localizeSystemEventText(alert.description, language);
+    const unread = !alert.isRead;
+    return (
+      <SnappyPressable
+        key={alert.id}
+        onPress={() => markAlertRead(alert.id)}
+        accessibilityRole="button"
+        accessibilityLabel={`${title}. ${unread ? 'Unread.' : 'Read.'}`}
         style={[
-          styles.iconBox,
+          styles.alertCard,
+          isFa && { flexDirection: 'row-reverse' },
           {
-            backgroundColor:
-              alert.severity === 'warning'
-                ? theme.colors.warningSubtle
-                : theme.colors.secondaryAccentSubtle,
+            backgroundColor: unread ? theme.colors.elevatedSurface : theme.colors.surface,
+            borderColor: unread ? vis.color : theme.colors.border,
+            opacity: unread ? 1 : 0.78,
           },
         ]}
       >
-        {alert.category === 'battery' ? (
-          <BatteryWarning size={17} color={theme.colors.warning} />
-        ) : (
-          <ShieldAlert size={17} color={theme.colors.secondaryAccent} />
-        )}
-      </View>
-      <View style={{ flex: 1, gap: 2 }}>
-        <Text style={{ color: theme.colors.primaryText, fontSize: 14, fontWeight: alert.isRead ? '500' : '700' }}>
-          {alert.title}
-        </Text>
-        <Text style={{ color: theme.colors.secondaryText, fontSize: 12 }}>
-          {alert.description}
-        </Text>
-        <Text style={{ color: theme.colors.muted, fontSize: 11, marginTop: 2 }}>
-          {formatRelativeTime(alert.timestamp, nowMs, language)}
-        </Text>
-      </View>
-    </Pressable>
-  );
+        <View style={[styles.iconWell, { backgroundColor: vis.bg }]}>{vis.icon}</View>
+        <View style={{ flex: 1, gap: 4 }}>
+          <View style={[styles.cardTopRow, isFa && { flexDirection: 'row-reverse' }]}>
+            <View style={[styles.titleCluster, isFa && { flexDirection: 'row-reverse' }]}>
+              {unread ? (
+                <View style={[styles.unreadDot, { backgroundColor: vis.color }]} />
+              ) : null}
+              <Text
+                numberOfLines={1}
+                style={{
+                  color: theme.colors.primaryText,
+                  fontSize: 14.5,
+                  flexShrink: 1,
+                  fontFamily: fontForLang(language, unread ? 'bold' : 'medium'),
+                  textAlign: isFa ? 'right' : 'left',
+                }}
+              >
+                {title}
+              </Text>
+            </View>
+            <Text style={{ color: theme.colors.muted, fontSize: 11 }}>
+              {formatRelativeTime(alert.timestamp, nowMs, language)}
+            </Text>
+          </View>
+
+          {description ? (
+            <Text
+              style={{
+                color: theme.colors.secondaryText,
+                fontSize: 12.5,
+                lineHeight: 18,
+                textAlign: isFa ? 'right' : 'left',
+                fontFamily: fontForLang(language, 'regular'),
+              }}
+            >
+              {description}
+            </Text>
+          ) : null}
+
+          <View style={[styles.cardMetaRow, isFa && { flexDirection: 'row-reverse' }]}>
+            <View style={[styles.tagPill, { backgroundColor: vis.bg }]}>
+              <Text style={{ color: vis.color, fontSize: 10.5, fontWeight: '700' }}>
+                {vis.tag}
+              </Text>
+            </View>
+            {unread ? (
+              <Text style={{ color: theme.colors.muted, fontSize: 10.5 }}>
+                {isFa ? 'برای خواندن ضربه بزنید' : 'Tap to mark read'}
+              </Text>
+            ) : null}
+          </View>
+        </View>
+      </SnappyPressable>
+    );
+  };
 
   return (
     <View
@@ -199,59 +226,82 @@ export default function AlertsScreen() {
         { backgroundColor: theme.colors.background, paddingTop: insets.top + 8 },
       ]}
     >
-      <View style={styles.header}>
-        <Pressable onPress={() => router.back()} hitSlop={8} style={{ marginRight: 10 }}>
-          <ArrowLeft size={20} color={theme.colors.primaryText} />
-        </Pressable>
+      {/* Header */}
+      <View style={[styles.header, isFa && { flexDirection: 'row-reverse' }]}>
+        <SnappyPressable
+          onPress={() => router.back()}
+          style={[
+            styles.backBtn,
+            { backgroundColor: theme.colors.surface, borderColor: theme.colors.border },
+          ]}
+        >
+          <ArrowLeft size={18} color={theme.colors.primaryText} />
+        </SnappyPressable>
         <View style={{ flex: 1 }}>
+          <View style={[styles.titleRow, isFa && { flexDirection: 'row-reverse' }]}>
+            <Text
+              style={[
+                styles.title,
+                {
+                  color: theme.colors.primaryText,
+                  fontFamily: fontForLang(language, 'bold'),
+                },
+              ]}
+            >
+              {t.alerts.title}
+            </Text>
+            {unreadCount > 0 ? (
+              <View style={[styles.unreadBadge, { backgroundColor: theme.colors.accentSubtle }]}>
+                <Text style={{ color: theme.colors.primaryAccent, fontSize: 11, fontWeight: '700' }}>
+                  {isFa ? `${unreadCount} جدید` : `${unreadCount} new`}
+                </Text>
+              </View>
+            ) : null}
+          </View>
           <Text
-            style={[
-              styles.title,
-              {
-                color: theme.colors.primaryText,
-                fontFamily: theme.typography.fontFamily.bold,
-              },
-            ]}
-          >
-            {t.alerts.title}
-          </Text>
-          <Text
-            style={[styles.subtitle, { color: theme.colors.secondaryText }]}
+            style={{
+              color: theme.colors.secondaryText,
+              fontSize: 12,
+              textAlign: isFa ? 'right' : 'left',
+              fontFamily: fontForLang(language, 'regular'),
+            }}
           >
             {t.alerts.subtitle}
           </Text>
         </View>
+
         {unreadCount > 0 ? (
           <SnappyPressable
             onPress={markAllAlertsRead}
-            style={{
-              flexDirection: 'row',
-              alignItems: 'center',
-              gap: 5,
-              paddingHorizontal: 11,
-              paddingVertical: 7,
-              borderRadius: 12,
-              borderWidth: 1,
-              backgroundColor: theme.colors.elevatedSurface,
-              borderColor: theme.colors.primaryAccent,
-            }}
+            style={[
+              styles.markAllBtn,
+              {
+                backgroundColor: theme.colors.surface,
+                borderColor: theme.colors.primaryAccent,
+              },
+            ]}
           >
-            <CheckCheck size={16} color={theme.colors.primaryAccent} />
+            <CheckCheck size={15} color={theme.colors.primaryAccent} />
             <Text
               style={{
                 color: theme.colors.primaryAccent,
-                fontSize: 11,
-                fontWeight: '700',
-                fontFamily: fontForLang(language, 'semibold'),
+                fontSize: 11.5,
+                fontFamily: fontForLang(language, 'bold'),
               }}
             >
-              {t.alerts.markAllRead}
+              {isFa ? 'همه' : 'All'}
             </Text>
           </SnappyPressable>
         ) : null}
       </View>
 
-      <View style={styles.filterRow}>
+      {/* Filter Pills with Counts */}
+      <ScrollView
+        horizontal
+        showsHorizontalScrollIndicator={false}
+        style={{ flexGrow: 0 }}
+        contentContainerStyle={[styles.filterRow, isFa && { flexDirection: 'row-reverse' }]}
+      >
         {FILTERS.map((f) => {
           const active = filter === f.key;
           return (
@@ -261,77 +311,91 @@ export default function AlertsScreen() {
               style={[
                 styles.filterChip,
                 {
-                  backgroundColor: active
-                    ? theme.colors.primaryAccent
-                    : theme.colors.surface,
-                  borderColor: active
-                    ? theme.colors.primaryAccent
-                    : theme.colors.border,
-                  borderRadius: theme.radii.pill,
+                  backgroundColor: active ? theme.colors.primaryAccent : theme.colors.surface,
+                  borderColor: active ? theme.colors.primaryAccent : theme.colors.border,
                 },
               ]}
             >
               <Text
                 style={{
-                  color: active ? '#121016' : theme.colors.primaryText,
+                  color: active ? '#13111C' : theme.colors.primaryText,
                   fontSize: 12,
-                  fontWeight: '600',
+                  fontFamily: fontForLang(language, 'semibold'),
                 }}
               >
                 {f.label}
               </Text>
+              {f.count > 0 ? (
+                <View
+                  style={[
+                    styles.chipCount,
+                    {
+                      backgroundColor: active
+                        ? 'rgba(19, 17, 28, 0.16)'
+                        : theme.colors.elevatedSurface,
+                    },
+                  ]}
+                >
+                  <Text
+                    style={{
+                      color: active ? '#13111C' : theme.colors.secondaryText,
+                      fontSize: 10.5,
+                      fontWeight: '700',
+                    }}
+                  >
+                    {f.count}
+                  </Text>
+                </View>
+              ) : null}
             </Pressable>
           );
         })}
-      </View>
+      </ScrollView>
 
       <ScrollView
         contentContainerStyle={styles.scrollContent}
         showsVerticalScrollIndicator={false}
       >
-        {/* Interactive Safety Check-in Request */}
+        {/* Interactive Safety Check-in Request (preserved intact) */}
         {safetyRequestPending ? (
           <SurfaceCard elevated>
-            <View style={styles.safetyTop}>
-              <ShieldCheck size={20} color={theme.colors.champagne} />
-              <View style={styles.safetyCol}>
+            <View style={[styles.safetyTop, isFa && { flexDirection: 'row-reverse' }]}>
+              <View style={[styles.iconWell, { backgroundColor: theme.colors.champagneSubtle }]}>
+                <ShieldCheck size={20} color={theme.colors.champagne} />
+              </View>
+              <View style={{ flex: 1, gap: 3 }}>
                 <Text
-                  style={[
-                    styles.safetyTitle,
-                    {
-                      color: theme.colors.primaryText,
-                      fontFamily: theme.typography.fontFamily.bold,
-                    },
-                  ]}
+                  style={{
+                    color: theme.colors.primaryText,
+                    fontSize: 15,
+                    fontFamily: fontForLang(language, 'bold'),
+                    textAlign: isFa ? 'right' : 'left',
+                  }}
                 >
                   {t.alerts.safetyTitle}
                 </Text>
                 <Text
-                  style={[
-                    styles.safetySub,
-                    { color: theme.colors.secondaryText },
-                  ]}
+                  style={{
+                    color: theme.colors.secondaryText,
+                    fontSize: 12.5,
+                    lineHeight: 18,
+                    textAlign: isFa ? 'right' : 'left',
+                  }}
                 >
-                  {t.alerts.safetyPrompt} (A missed check-in is not proof of an
-                  emergency.)
+                  {t.alerts.safetyPrompt}{' '}
+                  {isFa
+                    ? '(عدم پاسخ به معنای وضعیت اضطراری نیست.)'
+                    : '(A missed check-in is not proof of an emergency.)'}
                 </Text>
               </View>
             </View>
-            <View style={styles.safetyActions}>
+            <View style={[styles.safetyActions, isFa && { flexDirection: 'row-reverse' }]}>
               <SnappyPressable
                 onPress={acceptSafetyRequest}
-                style={[
-                  styles.acceptBtn,
-                  {
-                    backgroundColor: theme.colors.primaryAccent,
-                    borderRadius: theme.radii.pill,
-                  },
-                ]}
+                style={[styles.acceptBtn, { backgroundColor: theme.colors.primaryAccent }]}
               >
-                <Check size={14} color="#121016" />
-                <Text
-                  style={{ color: '#121016', fontSize: 13, fontWeight: '700' }}
-                >
+                <Check size={14} color="#13111C" />
+                <Text style={{ color: '#13111C', fontSize: 13, fontWeight: '700' }}>
                   {t.alerts.acceptSafe}
                 </Text>
               </SnappyPressable>
@@ -340,20 +404,13 @@ export default function AlertsScreen() {
                 style={[
                   styles.snoozeBtn,
                   {
-                    backgroundColor: theme.colors.surface,
+                    backgroundColor: theme.colors.elevatedSurface,
                     borderColor: theme.colors.border,
-                    borderRadius: theme.radii.pill,
                   },
                 ]}
               >
                 <Clock size={13} color={theme.colors.secondaryText} />
-                <Text
-                  style={{
-                    color: theme.colors.secondaryText,
-                    fontSize: 12,
-                    fontWeight: '600',
-                  }}
-                >
+                <Text style={{ color: theme.colors.secondaryText, fontSize: 12, fontWeight: '600' }}>
                   {t.alerts.snooze}
                 </Text>
               </SnappyPressable>
@@ -361,38 +418,63 @@ export default function AlertsScreen() {
           </SurfaceCard>
         ) : null}
 
-        {/* Section 1: Partner Place Events */}
-        {(filter === 'all' || filter === 'geofence') &&
-        grouped.placeAlerts.length > 0 ? (
-          <View style={styles.groupBlock}>
-            <Text style={[styles.groupTitle, { color: theme.colors.primaryAccent }]}>
-              PARTNER PLACES ({grouped.placeAlerts.length})
+        {sections.length === 0 ? (
+          <View
+            style={[
+              styles.emptyCard,
+              {
+                backgroundColor: theme.colors.surface,
+                borderColor: theme.colors.border,
+              },
+            ]}
+          >
+            <View style={[styles.emptyIconWell, { backgroundColor: theme.colors.elevatedSurface }]}>
+              <BellOff size={24} color={theme.colors.muted} />
+            </View>
+            <Text
+              style={{
+                color: theme.colors.primaryText,
+                fontSize: 15.5,
+                fontFamily: fontForLang(language, 'bold'),
+              }}
+            >
+              {isFa ? 'همه چیز به‌روز است' : 'All caught up'}
             </Text>
-            {grouped.placeAlerts.map(renderPlaceAlert)}
-          </View>
-        ) : null}
-
-        {/* Section 2: Safety & Check-in Timeline */}
-        {(filter === 'all' || filter === 'safety') &&
-        grouped.safetyAlerts.length > 0 ? (
-          <View style={styles.groupBlock}>
-            <Text style={[styles.groupTitle, { color: theme.colors.partnerWarmth }]}>
-              SAFETY & CHECK-INS ({grouped.safetyAlerts.length})
+            <Text
+              style={{
+                color: theme.colors.secondaryText,
+                fontSize: 12.5,
+                textAlign: 'center',
+                maxWidth: 260,
+                lineHeight: 19,
+              }}
+            >
+              {filter === 'all'
+                ? isFa
+                  ? 'اعلان‌های ورود، خروج، ایمنی و باتری اینجا نمایش داده می‌شوند.'
+                  : 'Place arrivals, departures, safety check-ins, and battery updates will appear here.'
+                : t.alerts.empty}
             </Text>
-            {grouped.safetyAlerts.map(renderSafetyAlert)}
           </View>
-        ) : null}
-
-        {/* Section 3: Device & Tracking Status */}
-        {(filter === 'all' || filter === 'device') &&
-        grouped.deviceAlerts.length > 0 ? (
-          <View style={styles.groupBlock}>
-            <Text style={[styles.groupTitle, { color: theme.colors.secondaryAccent }]}>
-              DEVICE & TRACKING ({grouped.deviceAlerts.length})
-            </Text>
-            {grouped.deviceAlerts.map(renderDeviceAlert)}
-          </View>
-        ) : null}
+        ) : (
+          sections.map((sec) => (
+            <View key={sec.key} style={styles.sectionBlock}>
+              <Text
+                style={[
+                  styles.sectionTitle,
+                  {
+                    color: theme.colors.muted,
+                    textAlign: isFa ? 'right' : 'left',
+                    fontFamily: fontForLang(language, 'bold'),
+                  },
+                ]}
+              >
+                {sec.label}
+              </Text>
+              {sec.items.map(renderAlertCard)}
+            </View>
+          ))
+        )}
       </ScrollView>
     </View>
   );
@@ -403,69 +485,140 @@ const styles = StyleSheet.create({
   header: {
     flexDirection: 'row',
     alignItems: 'center',
-    justifyContent: 'space-between',
+    gap: 10,
     paddingHorizontal: 16,
-    paddingBottom: 10,
+    paddingBottom: 12,
   },
+  backBtn: {
+    width: 38,
+    height: 38,
+    borderRadius: 13,
+    borderWidth: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  titleRow: { flexDirection: 'row', alignItems: 'center', gap: 8 },
   title: { fontSize: 22, lineHeight: 28 },
-  subtitle: { fontSize: 13 },
+  unreadBadge: {
+    paddingHorizontal: 8,
+    paddingVertical: 2,
+    borderRadius: 999,
+  },
+  markAllBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    paddingHorizontal: 11,
+    paddingVertical: 8,
+    borderRadius: 12,
+    borderWidth: 1,
+  },
   filterRow: {
     flexDirection: 'row',
     paddingHorizontal: 16,
     gap: 8,
-    paddingBottom: 8,
+    paddingBottom: 10,
   },
-  filterChip: { paddingHorizontal: 14, paddingVertical: 6, borderWidth: 1 },
-  scrollContent: { padding: 16, gap: 16, paddingBottom: 110 },
-  groupBlock: { gap: 8 },
-  groupTitle: { fontSize: 11, fontWeight: '700', letterSpacing: 0.7 },
-  placeBanner: {
+  filterChip: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 10,
-    padding: 12,
+    gap: 6,
+    paddingHorizontal: 13,
+    paddingVertical: 7,
+    borderRadius: 999,
     borderWidth: 1,
   },
-  roundIcon: {
-    width: 36,
-    height: 36,
+  chipCount: {
+    paddingHorizontal: 6,
+    paddingVertical: 1,
+    borderRadius: 999,
+  },
+  scrollContent: {
+    padding: 16,
+    gap: 14,
+    paddingBottom: 110,
+  },
+  sectionBlock: { gap: 9 },
+  sectionTitle: {
+    fontSize: 11.5,
+    letterSpacing: 0.6,
+    textTransform: 'uppercase',
+    paddingHorizontal: 4,
+  },
+  alertCard: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    gap: 12,
+    padding: 13,
     borderRadius: 18,
+    borderWidth: 1,
+  },
+  iconWell: {
+    width: 38,
+    height: 38,
+    borderRadius: 13,
     alignItems: 'center',
     justifyContent: 'center',
   },
-  safetyStrip: {
+  cardTopRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 10,
-    paddingHorizontal: 12,
-    paddingVertical: 10,
-    borderLeftWidth: 3,
+    justifyContent: 'space-between',
+    gap: 8,
+  },
+  titleCluster: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    flex: 1,
+  },
+  unreadDot: {
+    width: 7,
+    height: 7,
+    borderRadius: 3.5,
+  },
+  cardMetaRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    marginTop: 2,
+  },
+  tagPill: {
+    paddingHorizontal: 8,
+    paddingVertical: 2,
+    borderRadius: 999,
   },
   safetyTop: { flexDirection: 'row', alignItems: 'flex-start', gap: 10 },
-  safetyCol: { flex: 1, gap: 3 },
-  safetyTitle: { fontSize: 15 },
-  safetySub: { fontSize: 12, lineHeight: 17 },
   safetyActions: { flexDirection: 'row', gap: 8, marginTop: 12 },
   acceptBtn: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 5,
-    paddingHorizontal: 14,
-    paddingVertical: 8,
+    paddingHorizontal: 15,
+    paddingVertical: 9,
+    borderRadius: 999,
   },
   snoozeBtn: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 5,
-    paddingHorizontal: 12,
-    paddingVertical: 8,
+    paddingHorizontal: 13,
+    paddingVertical: 9,
+    borderRadius: 999,
     borderWidth: 1,
   },
-  alertRow: { flexDirection: 'row', gap: 12 },
-  iconBox: {
-    width: 36,
-    height: 36,
-    borderRadius: 12,
+  emptyCard: {
+    alignItems: 'center',
+    paddingVertical: 36,
+    paddingHorizontal: 24,
+    borderRadius: 22,
+    borderWidth: 1,
+    gap: 10,
+  },
+  emptyIconWell: {
+    width: 56,
+    height: 56,
+    borderRadius: 20,
     alignItems: 'center',
     justifyContent: 'center',
   },

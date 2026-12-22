@@ -16,6 +16,25 @@ export interface MapLibreStyleDoc {
 }
 
 const cachedBaseStyles: Partial<Record<ResolvedThemeMode, MapLibreStyleDoc>> = {};
+const inflightBaseStyles: Partial<Record<ResolvedThemeMode, Promise<MapLibreStyleDoc | null>>> = {};
+
+async function loadBaseStyle(mode: ResolvedThemeMode, url: string): Promise<MapLibreStyleDoc | null> {
+  if (cachedBaseStyles[mode]) return cachedBaseStyles[mode]!;
+  if (!inflightBaseStyles[mode]) {
+    inflightBaseStyles[mode] = fetch(url)
+      .then(async (res) => {
+        if (!res.ok) return null;
+        const json = (await res.json()) as MapLibreStyleDoc;
+        cachedBaseStyles[mode] = json;
+        return json;
+      })
+      .catch(() => null)
+      .finally(() => {
+        delete inflightBaseStyles[mode];
+      });
+  }
+  return inflightBaseStyles[mode]!;
+}
 
 function mixHex(a: string, b: string, t: number): string {
   const ca = a.replace('#', '');
@@ -149,13 +168,8 @@ export function useThemedMapStyle(
     let active = true;
     const load = async () => {
       try {
-        let base = cachedBaseStyles[mode];
-        if (!base) {
-          const res = await fetch(fallbackUrl);
-          if (!res.ok) return;
-          base = (await res.json()) as MapLibreStyleDoc;
-          cachedBaseStyles[mode] = base;
-        }
+        const base = await loadBaseStyle(mode, fallbackUrl);
+        if (!base) return;
         const harmonized = harmonizeMapStyle(base, mode, enable3DBuildings, preset);
         if (active) {
           setStyleValue(JSON.stringify(harmonized));

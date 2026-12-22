@@ -5,6 +5,7 @@ import {
   NativeScrollEvent,
   NativeSyntheticEvent,
   Pressable,
+  ScrollView,
   StyleSheet,
   Text,
   View,
@@ -22,6 +23,8 @@ import {
 import {
   ArrowRight,
   Clock,
+  Layers,
+  List,
   MapPin,
   Pause,
   Play,
@@ -45,6 +48,7 @@ import {
 import { PlaceIllustration } from '../../src/components/PlaceIllustration';
 
 type HistoryKindFilter = 'all' | 'trip' | 'stay';
+type HistoryViewMode = 'list' | 'swipe';
 
 const SCREEN_W = Dimensions.get('window').width;
 const CARD_GAP = 12;
@@ -81,6 +85,7 @@ export default function HistoryScreen() {
 
   const [kindFilter, setKindFilter] = useState<HistoryKindFilter>('all');
   const [selectedDateKey, setSelectedDateKey] = useState<string>('all');
+  const [viewMode, setViewMode] = useState<HistoryViewMode>('list');
   const [activeIndex, setActiveIndex] = useState(0);
 
   // Replay state
@@ -172,7 +177,6 @@ export default function HistoryScreen() {
     };
   }, [arcData]);
 
-  // Animate replay marker smoothly along elevated arc + ground shadow
   useEffect(() => {
     if (!playing || !arcData) return;
     const stepMs = 40;
@@ -190,7 +194,6 @@ export default function HistoryScreen() {
     return () => clearInterval(id);
   }, [playing, arcData, replaySpeed]);
 
-  // Frame map camera whenever active card changes
   useEffect(() => {
     if (!activeEntry || !cameraRef.current) return;
     if (arcData) {
@@ -205,7 +208,7 @@ export default function HistoryScreen() {
           Math.max(...lons) + padLon,
           Math.max(...lats) + padLat,
         ],
-        { padding: { top: 44, right: 44, bottom: 72, left: 44 }, duration: 480 },
+        { padding: { top: 38, right: 38, bottom: 64, left: 38 }, duration: 480 },
       );
     } else if (activeEntry.coordinates) {
       cameraRef.current.easeTo({
@@ -227,14 +230,16 @@ export default function HistoryScreen() {
     return { km: km.toFixed(1), min, stays };
   }, [visibleEntries]);
 
+  const selectEntry = (idx: number) => {
+    setActiveIndex(idx);
+    setPlaying(false);
+    setReplayProgress(0);
+  };
+
   const handleMomentumEnd = (e: NativeSyntheticEvent<NativeScrollEvent>) => {
     const x = e.nativeEvent.contentOffset.x;
     const idx = Math.max(0, Math.min(visibleEntries.length - 1, Math.round(x / SNAP_INTERVAL)));
-    if (idx !== activeIndex) {
-      setActiveIndex(idx);
-      setPlaying(false);
-      setReplayProgress(0);
-    }
+    if (idx !== activeIndex) selectEntry(idx);
   };
 
   const togglePlay = () => {
@@ -247,6 +252,115 @@ export default function HistoryScreen() {
     setReplaySpeed((s) => (s === 1 ? 2 : s === 2 ? 4 : 1));
   };
 
+  const renderHistoryCard = (item: TimelineEntry, index: number, isSwipeCard = false) => {
+    const active = index === activeIndex;
+    const isTrip = item.type === 'trip';
+    return (
+      <SnappyPressable
+        key={item.id}
+        onPress={() => {
+          selectEntry(index);
+          if (isSwipeCard && isTrip) {
+            router.push(`/journey/${item.id}`);
+          }
+        }}
+        style={[
+          isSwipeCard ? styles.swipeCard : styles.listCard,
+          {
+            width: isSwipeCard ? CARD_WIDTH : undefined,
+            backgroundColor: theme.colors.surface,
+            borderColor: active ? theme.colors.primaryAccent : theme.colors.border,
+          },
+        ]}
+      >
+        <View style={[styles.cardTop, isFa && { flexDirection: 'row-reverse' }]}>
+          <View
+            style={[
+              styles.cardBadge,
+              {
+                backgroundColor: isTrip
+                  ? theme.colors.accentSubtle
+                  : theme.colors.secondaryAccentSubtle,
+              },
+            ]}
+          >
+            {isTrip ? (
+              <Route size={15} color={theme.colors.primaryAccent} />
+            ) : (
+              <PlaceIllustration category="custom" size={18} />
+            )}
+          </View>
+          <View style={{ flex: 1, gap: 2 }}>
+            <Text
+              numberOfLines={1}
+              style={{
+                color: theme.colors.primaryText,
+                fontSize: 14.5,
+                fontFamily: fontForLang(language, active ? 'bold' : 'semibold'),
+                textAlign: isFa ? 'right' : 'left',
+              }}
+            >
+              {item.title}
+            </Text>
+            <Text
+              style={{
+                color: theme.colors.secondaryText,
+                fontSize: 12,
+                textAlign: isFa ? 'right' : 'left',
+              }}
+            >
+              {formatHm(item.startTime)} → {formatHm(item.endTime)} •{' '}
+              {formatDurationMinutes(item.durationMinutes, language)}
+            </Text>
+          </View>
+          {isTrip ? (
+            <Pressable
+              onPress={() => router.push(`/journey/${item.id}`)}
+              hitSlop={8}
+              style={[styles.detailIconBtn, { backgroundColor: theme.colors.elevatedSurface }]}
+              accessibilityLabel={isFa ? 'مشاهده جزئیات مسیر' : 'Open route replay'}
+            >
+              <ArrowRight size={15} color={theme.colors.primaryAccent} />
+            </Pressable>
+          ) : null}
+        </View>
+
+        <View style={[styles.cardMetrics, isFa && { flexDirection: 'row-reverse' }]}>
+          {isTrip ? (
+            <>
+              <View style={[styles.metricPill, { backgroundColor: theme.colors.elevatedSurface }]}>
+                <MapPin size={11} color={theme.colors.secondaryAccent} />
+                <Text style={{ color: theme.colors.primaryText, fontSize: 11, fontWeight: '600' }}>
+                  {(item.distanceKm ?? 0).toFixed(1)} km
+                </Text>
+              </View>
+              <View style={[styles.metricPill, { backgroundColor: theme.colors.elevatedSurface }]}>
+                <Clock size={11} color={theme.colors.champagne} />
+                <Text style={{ color: theme.colors.primaryText, fontSize: 11, fontWeight: '600' }}>
+                  {formatDurationMinutes(item.durationMinutes, language)}
+                </Text>
+              </View>
+              <View style={[styles.metricPill, { backgroundColor: theme.colors.elevatedSurface }]}>
+                <Text style={{ color: theme.colors.primaryAccent, fontSize: 11, fontWeight: '700' }}>
+                  {translateMovementStatus(item.transportMode ?? 'unknown', language)}
+                </Text>
+              </View>
+            </>
+          ) : (
+            <View style={[styles.metricPill, { backgroundColor: theme.colors.elevatedSurface }]}>
+              <Clock size={11} color={theme.colors.secondaryAccent} />
+              <Text style={{ color: theme.colors.primaryText, fontSize: 11, fontWeight: '600' }}>
+                {isFa
+                  ? `توقف به مدت ${formatDurationMinutes(item.durationMinutes, language)}`
+                  : `Stayed ${formatDurationMinutes(item.durationMinutes, language)}`}
+              </Text>
+            </View>
+          )}
+        </View>
+      </SnappyPressable>
+    );
+  };
+
   return (
     <View
       style={[
@@ -254,7 +368,7 @@ export default function HistoryScreen() {
         { backgroundColor: theme.colors.background, paddingTop: insets.top + 8 },
       ]}
     >
-      {/* Header + Summary Pill */}
+      {/* Header + Summary + View Toggle */}
       <View style={[styles.header, isFa && { flexDirection: 'row-reverse' }]}>
         <View style={{ flex: 1 }}>
           <Text
@@ -280,17 +394,49 @@ export default function HistoryScreen() {
             {isFa ? 'توقف' : 'stays'}
           </Text>
         </View>
-        {visibleEntries.length > 0 && (
-          <View style={[styles.counterPill, { backgroundColor: theme.colors.surface, borderColor: theme.colors.border }]}>
-            <Text style={{ color: theme.colors.primaryAccent, fontSize: 12, fontWeight: '700' }}>
-              {activeIndex + 1} / {visibleEntries.length}
-            </Text>
-          </View>
-        )}
+
+        <View
+          style={[
+            styles.modeToggle,
+            { backgroundColor: theme.colors.surface, borderColor: theme.colors.border },
+          ]}
+        >
+          <Pressable
+            onPress={() => setViewMode('list')}
+            accessibilityLabel={isFa ? 'نمای لیست' : 'List view'}
+            style={[
+              styles.modeBtn,
+              viewMode === 'list' && { backgroundColor: theme.colors.accentSubtle },
+            ]}
+          >
+            <List
+              size={15}
+              color={viewMode === 'list' ? theme.colors.primaryAccent : theme.colors.muted}
+            />
+          </Pressable>
+          <Pressable
+            onPress={() => setViewMode('swipe')}
+            accessibilityLabel={isFa ? 'نمای کارتی' : 'Swipe cards view'}
+            style={[
+              styles.modeBtn,
+              viewMode === 'swipe' && { backgroundColor: theme.colors.accentSubtle },
+            ]}
+          >
+            <Layers
+              size={15}
+              color={viewMode === 'swipe' ? theme.colors.primaryAccent : theme.colors.muted}
+            />
+          </Pressable>
+        </View>
       </View>
 
-      {/* Filters Row */}
-      <View style={[styles.filterRow, isFa && { flexDirection: 'row-reverse' }]}>
+      {/* Filters Row (horizontally scrollable so nothing wraps awkwardly) */}
+      <ScrollView
+        horizontal
+        showsHorizontalScrollIndicator={false}
+        style={{ flexGrow: 0 }}
+        contentContainerStyle={[styles.filterRow, isFa && { flexDirection: 'row-reverse' }]}
+      >
         {(
           [
             { key: 'all', label: t.history.allFilter },
@@ -323,7 +469,7 @@ export default function HistoryScreen() {
             </Pressable>
           );
         })}
-        {dateTabs.slice(0, 3).map((dt) => {
+        {dateTabs.map((dt) => {
           const active = selectedDateKey === dt.key;
           return (
             <Pressable
@@ -349,7 +495,7 @@ export default function HistoryScreen() {
             </Pressable>
           );
         })}
-      </View>
+      </ScrollView>
 
       {visibleEntries.length === 0 ? (
         <View style={styles.emptyWrap}>
@@ -378,8 +524,8 @@ export default function HistoryScreen() {
               }}
             >
               {isFa
-                ? 'پس از ثبت حرکت همسفر، مسیرها به صورت کارت‌های قابل ورق زدن همراه با کمان سه‌بعدی نمایش داده می‌شوند.'
-                : `Once ${partner.name || 'your partner'} moves between places, swipeable route cards and elevated arcs will appear here.`}
+                ? 'پس از ثبت حرکت همسفر، تمام مسیرها و توقف‌ها همراه با نقشه و بازپخش در اینجا نمایش داده می‌شوند.'
+                : `Once ${partner.name || 'your partner'} moves between places, all journeys and stays will appear here with route arcs and replay.`}
             </Text>
           </View>
         </View>
@@ -389,6 +535,7 @@ export default function HistoryScreen() {
           <View
             style={[
               styles.mapCard,
+              viewMode === 'list' ? styles.mapCardCompact : styles.mapCardExpanded,
               {
                 borderColor: theme.colors.border,
                 backgroundColor: theme.colors.surface,
@@ -421,7 +568,6 @@ export default function HistoryScreen() {
                 }
               />
 
-              {/* Ground Shadow Line directly beneath the elevated arc */}
               {shadowArcGeoJson ? (
                 <GeoJSONSource id="hist-shadow-arc" data={shadowArcGeoJson}>
                   <Layer
@@ -447,7 +593,6 @@ export default function HistoryScreen() {
                 </GeoJSONSource>
               ) : null}
 
-              {/* Subtle actual street route trail */}
               {groundTrailGeoJson ? (
                 <GeoJSONSource id="hist-ground-trail" data={groundTrailGeoJson}>
                   <Layer
@@ -462,7 +607,6 @@ export default function HistoryScreen() {
                 </GeoJSONSource>
               ) : null}
 
-              {/* Elevated Glowing Air Arc showing A -> B clearly */}
               {airArcGeoJson ? (
                 <GeoJSONSource id="hist-air-arc" data={airArcGeoJson}>
                   <Layer
@@ -487,7 +631,6 @@ export default function HistoryScreen() {
                 </GeoJSONSource>
               ) : null}
 
-              {/* Origin & Destination Markers */}
               {arcData ? (
                 <>
                   <Marker
@@ -530,7 +673,6 @@ export default function HistoryScreen() {
                 </Marker>
               ) : null}
 
-              {/* Animated Replay Traveler Dot (Air) + Shadow Dot (Ground) */}
               {replayGroundPos ? (
                 <Marker
                   id="hist-replay-shadow"
@@ -557,7 +699,18 @@ export default function HistoryScreen() {
               ) : null}
             </Map>
 
-            {/* Floating Inline Replay Bar for Trips */}
+            {/* Count indicator pill */}
+            <View
+              style={[
+                styles.mapBadge,
+                { backgroundColor: 'rgba(19, 17, 28, 0.82)', borderColor: 'rgba(255,255,255,0.14)' },
+              ]}
+            >
+              <Text style={{ color: '#F6F2F4', fontSize: 11, fontWeight: '700' }}>
+                {activeIndex + 1} / {visibleEntries.length}
+              </Text>
+            </View>
+
             {arcData ? (
               <View style={[styles.replayBar, { backgroundColor: 'rgba(19, 17, 28, 0.88)', borderColor: 'rgba(255,255,255,0.12)' }]}>
                 <SnappyPressable
@@ -590,130 +743,46 @@ export default function HistoryScreen() {
             ) : null}
           </View>
 
-          {/* Horizontal Swipeable Journey / Stay Cards */}
-          <FlatList
-            data={visibleEntries}
-            horizontal
-            showsHorizontalScrollIndicator={false}
-            keyExtractor={(item) => item.id}
-            snapToInterval={SNAP_INTERVAL}
-            decelerationRate="fast"
-            contentContainerStyle={{ paddingHorizontal: 16, gap: CARD_GAP }}
-            onMomentumScrollEnd={handleMomentumEnd}
-            style={{ flexGrow: 0, marginTop: 12 }}
-            renderItem={({ item, index }) => {
-              const active = index === activeIndex;
-              const isTrip = item.type === 'trip';
-              return (
-                <SnappyPressable
-                  onPress={() => {
-                    setActiveIndex(index);
-                    if (isTrip) router.push(`/journey/${item.id}`);
-                  }}
-                  style={[
-                    styles.swipeCard,
-                    {
-                      width: CARD_WIDTH,
-                      backgroundColor: theme.colors.surface,
-                      borderColor: active ? theme.colors.primaryAccent : theme.colors.border,
-                    },
-                  ]}
-                >
-                  <View style={[styles.cardTop, isFa && { flexDirection: 'row-reverse' }]}>
-                    <View
-                      style={[
-                        styles.cardBadge,
-                        {
-                          backgroundColor: isTrip
-                            ? theme.colors.accentSubtle
-                            : theme.colors.secondaryAccentSubtle,
-                        },
-                      ]}
-                    >
-                      {isTrip ? (
-                        <Route size={15} color={theme.colors.primaryAccent} />
-                      ) : (
-                        <PlaceIllustration category="custom" size={18} />
-                      )}
-                    </View>
-                    <View style={{ flex: 1 }}>
-                      <Text
-                        numberOfLines={1}
-                        style={{
-                          color: theme.colors.primaryText,
-                          fontSize: 15,
-                          fontFamily: fontForLang(language, 'bold'),
-                          textAlign: isFa ? 'right' : 'left',
-                        }}
-                      >
-                        {item.title}
-                      </Text>
-                      <Text
-                        style={{
-                          color: theme.colors.secondaryText,
-                          fontSize: 12,
-                          textAlign: isFa ? 'right' : 'left',
-                        }}
-                      >
-                        {formatHm(item.startTime)} → {formatHm(item.endTime)} •{' '}
-                        {formatDurationMinutes(item.durationMinutes, language)}
-                      </Text>
-                    </View>
-                    {isTrip && <ArrowRight size={16} color={theme.colors.primaryAccent} />}
-                  </View>
-
-                  <View style={[styles.cardMetrics, isFa && { flexDirection: 'row-reverse' }]}>
-                    {isTrip ? (
-                      <>
-                        <View style={[styles.metricPill, { backgroundColor: theme.colors.elevatedSurface }]}>
-                          <MapPin size={12} color={theme.colors.secondaryAccent} />
-                          <Text style={{ color: theme.colors.primaryText, fontSize: 11.5, fontWeight: '600' }}>
-                            {(item.distanceKm ?? 0).toFixed(1)} km
-                          </Text>
-                        </View>
-                        <View style={[styles.metricPill, { backgroundColor: theme.colors.elevatedSurface }]}>
-                          <Clock size={12} color={theme.colors.champagne} />
-                          <Text style={{ color: theme.colors.primaryText, fontSize: 11.5, fontWeight: '600' }}>
-                            {formatDurationMinutes(item.durationMinutes, language)}
-                          </Text>
-                        </View>
-                        <View style={[styles.metricPill, { backgroundColor: theme.colors.elevatedSurface }]}>
-                          <Text style={{ color: theme.colors.primaryAccent, fontSize: 11.5, fontWeight: '700' }}>
-                            {translateMovementStatus(item.transportMode ?? 'unknown', language)}
-                          </Text>
-                        </View>
-                      </>
-                    ) : (
-                      <View style={[styles.metricPill, { backgroundColor: theme.colors.elevatedSurface }]}>
-                        <Clock size={12} color={theme.colors.secondaryAccent} />
-                        <Text style={{ color: theme.colors.primaryText, fontSize: 11.5, fontWeight: '600' }}>
-                          {isFa
-                            ? `توقف به مدت ${formatDurationMinutes(item.durationMinutes, language)}`
-                            : `Stayed ${formatDurationMinutes(item.durationMinutes, language)}`}
-                        </Text>
-                      </View>
-                    )}
-                  </View>
-                </SnappyPressable>
-              );
-            }}
-          />
-
-          {/* Subtle Pagination Dots */}
-          <View style={styles.dotsRow}>
-            {visibleEntries.slice(0, 12).map((e, idx) => (
-              <View
-                key={e.id}
-                style={{
-                  width: idx === activeIndex ? 18 : 6,
-                  height: 6,
-                  borderRadius: 3,
-                  backgroundColor:
-                    idx === activeIndex ? theme.colors.primaryAccent : theme.colors.border,
-                }}
+          {viewMode === 'list' ? (
+            /* Default Full Scrollable Timeline — shows ALL history entries at once */
+            <FlatList
+              data={visibleEntries}
+              keyExtractor={(item) => item.id}
+              showsVerticalScrollIndicator={false}
+              contentContainerStyle={styles.listContent}
+              renderItem={({ item, index }) => renderHistoryCard(item, index, false)}
+            />
+          ) : (
+            /* Optional Horizontal Swipe Card Pager */
+            <>
+              <FlatList
+                data={visibleEntries}
+                horizontal
+                showsHorizontalScrollIndicator={false}
+                keyExtractor={(item) => item.id}
+                snapToInterval={SNAP_INTERVAL}
+                decelerationRate="fast"
+                contentContainerStyle={{ paddingHorizontal: 16, gap: CARD_GAP }}
+                onMomentumScrollEnd={handleMomentumEnd}
+                style={{ flexGrow: 0, marginTop: 12 }}
+                renderItem={({ item, index }) => renderHistoryCard(item, index, true)}
               />
-            ))}
-          </View>
+              <View style={styles.dotsRow}>
+                {visibleEntries.slice(0, 14).map((e, idx) => (
+                  <View
+                    key={e.id}
+                    style={{
+                      width: idx === activeIndex ? 18 : 6,
+                      height: 6,
+                      borderRadius: 3,
+                      backgroundColor:
+                        idx === activeIndex ? theme.colors.primaryAccent : theme.colors.border,
+                    }}
+                  />
+                ))}
+              </View>
+            </>
+          )}
         </>
       )}
     </View>
@@ -730,15 +799,22 @@ const styles = StyleSheet.create({
     paddingBottom: 10,
   },
   title: { fontSize: 23, lineHeight: 29 },
-  counterPill: {
-    paddingHorizontal: 11,
-    paddingVertical: 5,
-    borderRadius: 999,
+  modeToggle: {
+    flexDirection: 'row',
+    padding: 3,
+    borderRadius: 12,
     borderWidth: 1,
+    gap: 2,
+  },
+  modeBtn: {
+    width: 32,
+    height: 30,
+    borderRadius: 9,
+    alignItems: 'center',
+    justifyContent: 'center',
   },
   filterRow: {
     flexDirection: 'row',
-    flexWrap: 'wrap',
     gap: 7,
     paddingHorizontal: 16,
     paddingBottom: 10,
@@ -759,12 +835,26 @@ const styles = StyleSheet.create({
     gap: 10,
   },
   mapCard: {
-    flex: 1,
     marginHorizontal: 16,
     borderRadius: 22,
     overflow: 'hidden',
     borderWidth: 1,
     position: 'relative',
+  },
+  mapCardCompact: {
+    height: 235,
+  },
+  mapCardExpanded: {
+    flex: 1,
+  },
+  mapBadge: {
+    position: 'absolute',
+    right: 10,
+    top: 10,
+    paddingHorizontal: 9,
+    paddingVertical: 4,
+    borderRadius: 999,
+    borderWidth: 1,
   },
   originDot: {
     width: 14,
@@ -795,21 +885,21 @@ const styles = StyleSheet.create({
   },
   replayBar: {
     position: 'absolute',
-    left: 12,
-    right: 12,
-    bottom: 12,
+    left: 10,
+    right: 10,
+    bottom: 10,
     flexDirection: 'row',
     alignItems: 'center',
     gap: 10,
     paddingHorizontal: 10,
-    paddingVertical: 8,
+    paddingVertical: 7,
     borderRadius: 999,
     borderWidth: 1,
   },
   playBtn: {
-    width: 32,
-    height: 32,
-    borderRadius: 16,
+    width: 30,
+    height: 30,
+    borderRadius: 15,
     alignItems: 'center',
     justifyContent: 'center',
   },
@@ -830,6 +920,17 @@ const styles = StyleSheet.create({
     borderRadius: 999,
     backgroundColor: 'rgba(255,255,255,0.14)',
   },
+  listContent: {
+    padding: 16,
+    gap: 10,
+    paddingBottom: 118,
+  },
+  listCard: {
+    borderRadius: 18,
+    borderWidth: 1.4,
+    padding: 13,
+    gap: 9,
+  },
   swipeCard: {
     borderRadius: 20,
     borderWidth: 1.5,
@@ -845,6 +946,13 @@ const styles = StyleSheet.create({
     width: 38,
     height: 38,
     borderRadius: 13,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  detailIconBtn: {
+    width: 32,
+    height: 32,
+    borderRadius: 11,
     alignItems: 'center',
     justifyContent: 'center',
   },
