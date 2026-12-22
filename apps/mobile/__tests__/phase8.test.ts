@@ -48,4 +48,31 @@ describe('Phase 8 Device Status, Smart Context & Formatting', () => {
     expect(fontForLang('fa', 'bold')).toBe('Vazirmatn_700Bold');
     expect(fontForLang('en', 'bold')).toBe('Inter_700Bold');
   });
+
+  it('never reports walking or driving when location is unavailable or stale', () => {
+    const stalePartner = {
+      ...MOCK_PARTNER,
+      isOnline: true,
+      movementStatus: 'driving' as const,
+      currentPlaceName: null,
+      lastUpdatedAt: new Date().toISOString(),
+      location: {
+        ...MOCK_PARTNER.location,
+        timestamp: new Date(Date.now() - 10 * 60_000).toISOString(),
+      },
+    };
+    expect(estimatePartnerContext(stalePartner, 14, 5).kind).not.toBe('moving');
+
+    const unavailablePartner = {
+      ...stalePartner,
+      movementStatus: 'walking' as const,
+      location: {
+        ...MOCK_PARTNER.location,
+        confidence: 'unavailable' as const,
+        presentationState: 'unavailable' as const,
+        timestamp: '',
+      },
+    };
+    expect(estimatePartnerContext(unavailablePartner, 14, 5).kind).not.toBe('moving');
+  });
 });

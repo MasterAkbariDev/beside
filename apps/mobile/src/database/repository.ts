@@ -8,12 +8,6 @@ import {
   TimelineEntry,
   TrackingProfile,
 } from '../types/domain';
-import {
-  MOCK_ALERTS,
-  MOCK_OFFLINE_PACKAGES,
-  MOCK_SAVED_PLACES,
-  MOCK_TIMELINE_ENTRIES,
-} from '../data/mockData';
 import { SqliteExecutor } from './migrations';
 
 interface PlaceRow {
@@ -151,7 +145,8 @@ export async function deletePlace(
 
 interface PartnerMessageRow {
   id: string;
-  sender: 'self' | 'partner';
+  sender: 'self' | 'partner' | 'system';
+  kind?: 'text' | 'check_in' | 'system';
   text: string;
   timestamp: string;
   synced: number;
@@ -166,6 +161,7 @@ export async function listPartnerMessages(
   return rows.map((r) => ({
     id: r.id,
     sender: r.sender,
+    kind: r.kind ?? (r.sender === 'system' ? 'system' : 'text'),
     text: r.text,
     timestamp: r.timestamp,
     synced: r.synced === 1,
@@ -178,9 +174,16 @@ export async function insertPartnerMessage(
 ): Promise<void> {
   await db.runAsync(
     `INSERT OR IGNORE INTO partner_messages (
-      id, sender, text, timestamp, synced
-    ) VALUES (?, ?, ?, ?, ?);`,
-    [msg.id, msg.sender, msg.text, msg.timestamp, msg.synced ? 1 : 0],
+      id, sender, kind, text, timestamp, synced
+    ) VALUES (?, ?, ?, ?, ?, ?);`,
+    [
+      msg.id,
+      msg.sender,
+      msg.kind ?? (msg.sender === 'system' ? 'system' : 'text'),
+      msg.text,
+      msg.timestamp,
+      msg.synced ? 1 : 0,
+    ],
   );
 }
 
@@ -280,10 +283,65 @@ export async function upsertNotification(
   );
 }
 
+export async function markNotificationRead(
+  db: SqliteExecutor,
+  alertId: string,
+): Promise<void> {
+  await db.runAsync('UPDATE notifications SET is_read = 1 WHERE id = ?;', [
+    alertId,
+  ]);
+}
+
 export async function markAllNotificationsRead(
   db: SqliteExecutor,
 ): Promise<void> {
   await db.runAsync('UPDATE notifications SET is_read = 1 WHERE is_read = 0;');
+}
+
+export async function clearUserData(db: SqliteExecutor): Promise<void> {
+  const tables = [
+    'places',
+    'place_visits',
+    'trips',
+    'trip_segments',
+    'location_points',
+    'location_sync_queue',
+    'notifications',
+    'partner_messages',
+    'geofence_events',
+    'partners',
+    'locations',
+    'device_status',
+  ];
+  for (const table of tables) {
+    await db.runAsync(`DELETE FROM ${table};`);
+  }
+}
+
+export interface QueuedLocationRow {
+  id: string;
+  payload_json: string;
+  created_at: string;
+  attempts: number;
+}
+
+export async function listPendingLocationQueue(
+  db: SqliteExecutor,
+  limit = 50,
+): Promise<QueuedLocationRow[]> {
+  return db.getAllAsync<QueuedLocationRow>(
+    'SELECT id, payload_json, created_at, attempts FROM location_sync_queue ORDER BY created_at ASC LIMIT ?;',
+    [limit],
+  );
+}
+
+export async function deleteQueuedLocations(
+  db: SqliteExecutor,
+  ids: string[],
+): Promise<void> {
+  for (const id of ids) {
+    await db.runAsync('DELETE FROM location_sync_queue WHERE id = ?;', [id]);
+  }
 }
 
 export async function loadPreferences(db: SqliteExecutor): Promise<{
@@ -377,12 +435,14 @@ export async function insertLocationPoint(
     ],
   );
 
-  await db.runAsync(
-    `INSERT OR IGNORE INTO location_sync_queue (
-      id, payload_json, created_at, attempts
-    ) VALUES (?, ?, ?, 0);`,
-    [sample.id, JSON.stringify(sample), sample.timestamp],
-  );
+  if (!isOutlier) {
+    await db.runAsync(
+      `INSERT OR IGNORE INTO location_sync_queue (
+        id, payload_json, created_at, attempts
+      ) VALUES (?, ?, ?, 0);`,
+      [sample.id, JSON.stringify(sample), sample.timestamp],
+    );
+  }
 }
 
 interface TripRow {

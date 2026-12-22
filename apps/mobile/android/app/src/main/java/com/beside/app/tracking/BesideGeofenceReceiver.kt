@@ -19,7 +19,11 @@ class BesideGeofenceReceiver : BroadcastReceiver() {
         val syncIntent = Intent(context, BesideLocationService::class.java).apply {
           action = BesideLocationService.ACTION_SYNC_NOW
         }
-        context.startService(syncIntent)
+        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O) {
+          context.startForegroundService(syncIntent)
+        } else {
+          context.startService(syncIntent)
+        }
       } catch (_: Exception) {
         // Ignore if background service start is restricted
       }

@@ -106,6 +106,13 @@ export default function SettingsScreen() {
   const authEmail = useAppStore((s) => s.authEmail);
 
   const [nameInput, setNameInput] = useState(selfProfile.name);
+  const nameSaveTimer = React.useRef<ReturnType<typeof setTimeout> | null>(null);
+  useEffect(() => {
+    setNameInput(selfProfile.name);
+  }, [selfProfile.name]);
+  useEffect(() => () => {
+    if (nameSaveTimer.current) clearTimeout(nameSaveTimer.current);
+  }, []);
   const [inviteCode, setInviteCode] = useState<string | null>(null);
   const [codeCopied, setCodeCopied] = useState(false);
   const [partnerCodeInput, setPartnerCodeInput] = useState('');
@@ -139,7 +146,7 @@ export default function SettingsScreen() {
         accessToken,
         partnerCodeInput,
       );
-      setCloudStatusMsg(`Paired! (${res.pairId})`);
+      setCloudStatusMsg(res.pairId ? `Paired! (${res.pairId})` : 'Paired!');
     } catch (err) {
       setCloudStatusMsg(
         err instanceof Error ? err.message : 'Invalid pairing code',
@@ -576,7 +583,10 @@ export default function SettingsScreen() {
               value={nameInput}
               onChangeText={(val) => {
                 setNameInput(val);
-                updateSelfProfile({ name: val });
+                if (nameSaveTimer.current) clearTimeout(nameSaveTimer.current);
+                nameSaveTimer.current = setTimeout(() => {
+                  updateSelfProfile({ name: val });
+                }, 500);
               }}
               placeholder="Your display name"
               placeholderTextColor={theme.colors.muted}

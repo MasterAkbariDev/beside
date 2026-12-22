@@ -56,6 +56,10 @@ export interface AppUpdateInfo {
   updateAvailable: boolean;
   releaseNotes: string;
   downloadUrl: string;
+  sha256?: string;
+  sizeBytes?: number;
+  notifyUsers?: boolean;
+  publishedAt?: string;
   checkedAt: string | null;
 }
 
@@ -88,6 +92,7 @@ export interface PartnerProfile {
   avatarColor: string;
   isOnline: boolean;
   lastUpdatedAt: string;
+  lastSeenAt?: string;
   location: LocationSample;
   currentPlaceName: string | null;
   batteryPercent: number;
@@ -154,7 +159,7 @@ export interface TripStop {
 export interface JourneyPoint {
   coordinates: Coordinates;
   timestamp: string;
-  speedMps: number;
+  speedMps: number | null;
   accuracyMeters: number;
   confidence: LocationConfidence;
 }
@@ -220,6 +225,8 @@ export interface SleepReportSummary {
   dateLabel: string;
   sleepStart: string;
   wakeTime: string;
+  sleepStartAt?: string;
+  wakeAt?: string;
   durationMinutes: number;
   confidenceNote: string;
 }
@@ -230,6 +237,8 @@ export interface SleepSessionRecord {
   dateKey: string;
   sleepStart: string;
   wakeTime: string;
+  sleepStartAt?: string;
+  wakeAt?: string;
   durationMinutes: number;
   isOngoing: boolean;
   confidenceNote: string;

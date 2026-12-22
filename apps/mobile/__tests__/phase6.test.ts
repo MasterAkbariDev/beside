@@ -49,8 +49,13 @@ describe('Phase 6 Place Recognition, Speed, Sleep & i18n', () => {
     expect(suggestions[0].distinctDays).toBe(5);
   });
 
-  it('classifies walking, running, cycling, driving and formats speed in km/h', () => {
+  it('classifies walking, running, cycling, driving and returns unknown for missing speed', () => {
     expect(speedMpsToKmh(10)).toBe(36);
+    expect(classifyMovementFromSpeed(null)).toBe('unknown');
+    expect(classifyMovementFromSpeed(undefined)).toBe('unknown');
+    expect(classifyMovementFromSpeed(Number.NaN)).toBe('unknown');
+    expect(classifyMovementFromSpeed(-2)).toBe('unknown');
+    expect(classifyMovementFromSpeed(0)).toBe('stationary');
     expect(classifyMovementFromSpeed(1.4)).toBe('walking');
     expect(classifyMovementFromSpeed(3.2)).toBe('running');
     expect(classifyMovementFromSpeed(6.0)).toBe('cycling');

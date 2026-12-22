@@ -229,8 +229,10 @@ export default function JourneyReplayScreen() {
               {currentPoint.timestamp}
             </Text>
             <Text style={[styles.speedMeta, { color: theme.colors.secondaryText }]}>
-              {Math.round(currentPoint.speedMps * 3.6)} km/h • ±
-              {Math.round(currentPoint.accuracyMeters)}m
+              {typeof currentPoint.speedMps === 'number' && Number.isFinite(currentPoint.speedMps)
+                ? `${Math.round(currentPoint.speedMps * 3.6)} km/h • `
+                : ''}
+              ±{Math.round(currentPoint.accuracyMeters)}m
             </Text>
           </View>
 

@@ -1,0 +1,29 @@
+[Unit]
+Description=Beside API & Admin Server
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=beside
+Group=beside
+WorkingDirectory=/opt/beside-server
+EnvironmentFile=/opt/beside-server/.env
+ExecStart=/opt/beside-server/beside-server
+Restart=always
+RestartSec=3
+LimitNOFILE=65536
+
+# Security hardening
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/opt/beside-server
+CapabilityBoundingSet=
+
+StandardOutput=append:/opt/beside-server/server.log
+StandardError=append:/opt/beside-server/server.log
+
+[Install]
+WantedBy=multi-user.target

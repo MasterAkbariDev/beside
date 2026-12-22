@@ -188,8 +188,12 @@ object BesideOtaManager {
         return Pair(false, "Update download was incomplete.")
       }
 
+      if (expectedSha256.isBlank()) {
+        staging.delete()
+        return Pair(false, "Update verification checksum is missing.")
+      }
       val actualSha = digest.digest().joinToString("") { "%02x".format(it) }
-      if (expectedSha256.isNotBlank() && !actualSha.equals(expectedSha256.trim(), ignoreCase = true)) {
+      if (!actualSha.equals(expectedSha256.trim(), ignoreCase = true)) {
         staging.delete()
         return Pair(false, "Update verification failed. Will retry later.")
       }

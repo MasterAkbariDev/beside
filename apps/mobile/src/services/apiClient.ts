@@ -153,7 +153,7 @@ export interface ServerLocationItem {
   latitude: number;
   longitude: number;
   accuracyMeters: number;
-  speedMps: number;
+  speedMps: number | null;
   confidence: string;
   recordedAt: string;
 }
@@ -192,9 +192,10 @@ export interface ServerPairingStatus {
     carrierName?: string;
     wifiSsid?: string;
     signalStrengthLevel?: number;
-    movementStatus: 'stationary' | 'walking' | 'running' | 'cycling' | 'driving';
+    movementStatus: 'stationary' | 'walking' | 'running' | 'cycling' | 'driving' | 'unknown';
     trackingStatus?: string;
     lastSeenAt: string;
+    lastLocationAt?: string;
     isPhoneActive?: boolean;
     lastPhoneActivityAt?: string;
     isLikelySleeping?: boolean;
@@ -292,7 +293,7 @@ export async function apiSyncLocations(
       latitude: number;
       longitude: number;
       accuracyMeters: number;
-      speedMps: number;
+      speedMps: number | null;
       confidence: string;
       recordedAt: string;
     }[];
@@ -329,6 +330,8 @@ export async function apiUpsertSleep(
     dateKey: string;
     sleepStart: string;
     wakeTime: string;
+    sleepStartAt?: string;
+    wakeAt?: string;
     durationMinutes: number;
     isOngoing: boolean;
     confidenceNote: string;

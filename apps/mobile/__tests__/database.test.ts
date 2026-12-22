@@ -2,6 +2,9 @@ import { describe, expect, it, vi } from 'vitest';
 import { MIGRATIONS, runMigrations, SqliteExecutor } from '../src/database/migrations';
 import { SCHEMA_V1_STATEMENTS } from '../src/database/schema';
 import {
+  clearUserData,
+  insertLocationPoint,
+  markNotificationRead,
   pruneExpiredLocationPoints,
   retentionToDays,
 } from '../src/database/repository';
@@ -69,5 +72,50 @@ describe('SQLite Schema, Migrations, and Retention', () => {
     const pruned = await pruneExpiredLocationPoints(mockDb, '30d', 1_700_000_000_000);
     expect(pruned).toBe(4);
     expect(mockDb.runAsync).toHaveBeenCalledTimes(1);
+  });
+
+  it('persists single notification reads, skips queuing outliers, and clears user data', async () => {
+    const calls: { sql: string; params?: unknown[] }[] = [];
+    const mockDb: SqliteExecutor = {
+      execAsync: vi.fn(async () => {}),
+      getFirstAsync: vi.fn(async () => null),
+      getAllAsync: vi.fn(async () => []),
+      runAsync: vi.fn(async (sql: string, params?: unknown[]) => {
+        calls.push({ sql, params });
+        return {};
+      }),
+    };
+
+    await markNotificationRead(mockDb, 'alert-42');
+    expect(calls[0]).toEqual({
+      sql: 'UPDATE notifications SET is_read = 1 WHERE id = ?;',
+      params: ['alert-42'],
+    });
+
+    calls.length = 0;
+    await insertLocationPoint(
+      mockDb,
+      'self',
+      {
+        id: 'outlier-1',
+        coordinates: { latitude: 35.7, longitude: 51.3 },
+        accuracyMeters: 15,
+        timestamp: '2026-12-20T10:00:00Z',
+        provider: 'fused',
+        speedMps: null,
+        headingDeg: null,
+        confidence: 'low',
+        presentationState: 'last_known',
+        isFiltered: true,
+      },
+      true,
+    );
+    expect(calls.some((c) => c.sql.includes('location_sync_queue'))).toBe(false);
+
+    calls.length = 0;
+    await clearUserData(mockDb);
+    expect(calls.some((c) => c.sql === 'DELETE FROM notifications;')).toBe(true);
+    expect(calls.some((c) => c.sql === 'DELETE FROM partner_messages;')).toBe(true);
+    expect(calls.some((c) => c.sql === 'DELETE FROM places;')).toBe(true);
   });
 });

@@ -1,8 +1,19 @@
-import React, { useCallback, useEffect, useState } from 'react';
-import { Linking, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
-import { useRouter } from 'expo-router';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { AppState, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { useLocalSearchParams, useRouter } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { ArrowLeft, CheckCircle2, Download, RefreshCw, RotateCcw, Sparkles } from 'lucide-react-native';
+import {
+  AlertTriangle,
+  ArrowLeft,
+  CheckCircle2,
+  Download,
+  RefreshCw,
+  RotateCcw,
+  ShieldCheck,
+  Sparkles,
+  WifiOff,
+  X,
+} from 'lucide-react-native';
 import { useTheme } from '../src/theme/ThemeProvider';
 import { useAppStore } from '../src/stores/useAppStore';
 import { SurfaceCard } from '../src/components/SurfaceCard';
@@ -10,25 +21,42 @@ import { StatusPill } from '../src/components/StatusPill';
 import { SnappyPressable } from '../src/components/SnappyPressable';
 import { apiGetOtaLatest } from '../src/services/apiClient';
 import {
+  ApkUpdateProgressEvent,
+  cancelNativeApkUpdate,
+  canInstallUnknownApps,
   downloadAndApplyNativeOta,
+  getNativeApkDownloadState,
   getNativeOtaStatus,
+  installNativeApkAtPath,
   NativeOtaStatus,
+  openInstallUnknownAppsSettings,
   restartNativeApp,
   rollbackNativeOtaBundle,
+  startNativeApkUpdate,
+  subscribeApkUpdateProgress,
 } from '../src/features/tracking/providers/nativeBridge';
+import {
+  compareSemVer,
+  formatBytes,
+  formatEtaSeconds,
+  formatSpeed,
+} from '../src/utils/semver';
 
-function compareSemVer(a: string, b: string): number {
-  const pa = a.split('.').map((n) => parseInt(n, 10) || 0);
-  const pb = b.split('.').map((n) => parseInt(n, 10) || 0);
-  for (let i = 0; i < Math.max(pa.length, pb.length); i++) {
-    const diff = (pa[i] ?? 0) - (pb[i] ?? 0);
-    if (diff !== 0) return diff;
-  }
-  return 0;
-}
+const EMPTY_PROGRESS: ApkUpdateProgressEvent = {
+  state: 'idle',
+  downloadedBytes: 0,
+  totalBytes: 0,
+  speedBytesPerSec: 0,
+  etaSeconds: -1,
+  attempt: 0,
+  message: '',
+  filePath: '',
+  version: '',
+};
 
 export default function UpdatesScreen() {
   const router = useRouter();
+  const params = useLocalSearchParams<{ autostart?: string }>();
   const insets = useSafeAreaInsets();
   const { theme } = useTheme();
   const updateInfo = useAppStore((s) => s.updateInfo);
@@ -39,6 +67,7 @@ export default function UpdatesScreen() {
   const [downloadingQuick, setDownloadingQuick] = useState(false);
   const [quickReleaseNotes, setQuickReleaseNotes] = useState('');
   const [statusNote, setStatusNote] = useState('');
+  const [apkProgress, setApkProgress] = useState<ApkUpdateProgressEvent>(EMPTY_PROGRESS);
   const [quickStatus, setQuickStatus] = useState<NativeOtaStatus>({
     activeVersion: updateInfo.currentVersion,
     pendingVersion: '',
@@ -46,39 +75,127 @@ export default function UpdatesScreen() {
     hasOtaBundle: false,
     lastError: '',
   });
+  const autoStartedRef = useRef(false);
 
   const syncQuickUpdates = useCallback(async () => {
+    if (!serverBaseUrl) return;
     const status = await getNativeOtaStatus();
     setQuickStatus(status);
-    const latest = await apiGetOtaLatest(serverBaseUrl, status.runtimeVersion);
-    if (latest.releaseNotes) {
-      setQuickReleaseNotes(latest.releaseNotes);
-    }
-
-    if (
-      latest.hasUpdate &&
-      latest.version &&
-      latest.bundleUrl &&
-      latest.version !== status.activeVersion &&
-      latest.version !== status.pendingVersion
-    ) {
-      setDownloadingQuick(true);
-      const res = await downloadAndApplyNativeOta(
-        latest.bundleUrl,
-        latest.version,
-        latest.runtimeVersion,
-        latest.sha256 ?? '',
-      );
+    try {
+      const latest = await apiGetOtaLatest(serverBaseUrl, status.runtimeVersion);
+      if (latest.releaseNotes) {
+        setQuickReleaseNotes(latest.releaseNotes);
+      }
+      if (
+        latest.hasUpdate &&
+        latest.version &&
+        latest.bundleUrl &&
+        latest.sha256 &&
+        latest.sha256.trim().length === 64 &&
+        latest.version !== status.activeVersion &&
+        latest.version !== status.pendingVersion
+      ) {
+        setDownloadingQuick(true);
+        const res = await downloadAndApplyNativeOta(
+          latest.bundleUrl,
+          latest.version,
+          latest.runtimeVersion,
+          latest.sha256.trim(),
+        );
+        setDownloadingQuick(false);
+        setStatusNote(res.message);
+        const refreshed = await getNativeOtaStatus();
+        setQuickStatus(refreshed);
+      }
+    } catch {
       setDownloadingQuick(false);
-      setStatusNote(res.message);
-      const refreshed = await getNativeOtaStatus();
-      setQuickStatus(refreshed);
     }
   }, [serverBaseUrl]);
+
+  // Subscribe to native resumable APK updater progress events.
+  useEffect(() => {
+    getNativeApkDownloadState()
+      .then((snap) => {
+        if (snap && snap.state && snap.state !== 'idle') {
+          setApkProgress(snap);
+        }
+      })
+      .catch(() => {});
+    return subscribeApkUpdateProgress((evt) => {
+      setApkProgress(evt);
+    });
+  }, []);
+
+  // Automatically resume installing once user returns from "Install unknown apps" settings.
+  useEffect(() => {
+    const sub = AppState.addEventListener('change', async (next) => {
+      if (next === 'active' && apkProgress.state === 'permission_required' && apkProgress.filePath) {
+        const granted = await canInstallUnknownApps();
+        if (granted) {
+          const res = await installNativeApkAtPath(apkProgress.filePath);
+          setApkProgress((prev) => ({
+            ...prev,
+            state: res.ok ? 'installing' : 'error',
+            message: res.ok ? 'Opening Android installer…' : res.message,
+          }));
+        }
+      }
+    });
+    return () => sub.remove();
+  }, [apkProgress.state, apkProgress.filePath]);
 
   useEffect(() => {
     Promise.allSettled([checkForUpdates(), syncQuickUpdates()]).catch(() => {});
   }, [checkForUpdates, syncQuickUpdates]);
+
+  const currentVersion = quickStatus.activeVersion || updateInfo.currentVersion;
+  const hasPending = Boolean(quickStatus.pendingVersion);
+  const hasFullUpdate =
+    updateInfo.updateAvailable &&
+    compareSemVer(updateInfo.latestVersion, currentVersion) > 0;
+
+  const isApkActive =
+    apkProgress.state === 'connecting' ||
+    apkProgress.state === 'downloading' ||
+    apkProgress.state === 'reconnecting' ||
+    apkProgress.state === 'verifying';
+
+  const startApkUpdate = useCallback(async () => {
+    if (!updateInfo.downloadUrl) {
+      setApkProgress({
+        ...EMPTY_PROGRESS,
+        state: 'error',
+        message: 'Download URL is missing from update server.',
+      });
+      return;
+    }
+    const ok = await startNativeApkUpdate({
+      downloadUrl: updateInfo.downloadUrl,
+      version: updateInfo.latestVersion,
+      expectedSha256: updateInfo.sha256,
+      expectedSizeBytes: updateInfo.sizeBytes,
+    });
+    if (!ok) {
+      setApkProgress({
+        ...EMPTY_PROGRESS,
+        state: 'error',
+        message: 'In-app APK updater requires the native Android build.',
+      });
+    }
+  }, [updateInfo]);
+
+  useEffect(() => {
+    if (
+      params.autostart === '1' &&
+      !autoStartedRef.current &&
+      hasFullUpdate &&
+      updateInfo.downloadUrl &&
+      apkProgress.state === 'idle'
+    ) {
+      autoStartedRef.current = true;
+      startApkUpdate().catch(() => {});
+    }
+  }, [params.autostart, hasFullUpdate, updateInfo.downloadUrl, apkProgress.state, startApkUpdate]);
 
   const onCheck = async () => {
     setChecking(true);
@@ -90,58 +207,63 @@ export default function UpdatesScreen() {
     }
   };
 
-  const onApplyNow = async () => {
-    await restartNativeApp();
+  const onCancel = async () => {
+    await cancelNativeApkUpdate();
   };
 
-  const onRestoreOriginal = async () => {
-    const ok = await rollbackNativeOtaBundle();
-    if (ok) {
-      setStatusNote('Restoring previous version…');
-      await restartNativeApp();
+  const onGrantAndInstall = async () => {
+    const granted = await canInstallUnknownApps();
+    if (!granted) {
+      await openInstallUnknownAppsSettings();
+      return;
+    }
+    if (apkProgress.filePath) {
+      const res = await installNativeApkAtPath(apkProgress.filePath);
+      setApkProgress((prev) => ({
+        ...prev,
+        state: res.ok ? 'installing' : 'error',
+        message: res.ok ? 'Opening Android installer…' : res.message,
+      }));
     }
   };
 
-  // Single unified version currently running on this phone
-  const currentVersion = quickStatus.activeVersion || updateInfo.currentVersion;
-  const hasPending = Boolean(quickStatus.pendingVersion);
-  const hasFullUpdate =
-    updateInfo.updateAvailable &&
-    compareSemVer(updateInfo.latestVersion, currentVersion) > 0;
+  const totalBytes = apkProgress.totalBytes || updateInfo.sizeBytes || 0;
+  const downloadedBytes = apkProgress.downloadedBytes || 0;
+  const progressPct =
+    totalBytes > 0
+      ? Math.min(100, Math.max(0, Math.round((downloadedBytes / totalBytes) * 100)))
+      : 0;
 
-  const pillLabel = downloadingQuick
-    ? 'Updating…'
-    : hasFullUpdate
-      ? updateInfo.isForced
-        ? 'Update Required'
-        : 'Update Available'
-      : hasPending
-        ? 'Ready to Apply'
-        : 'Up to Date';
+  const pillLabel =
+    apkProgress.state === 'downloading'
+      ? `${progressPct}%`
+      : apkProgress.state === 'reconnecting'
+        ? 'Reconnecting'
+        : apkProgress.state === 'verifying'
+          ? 'Verifying'
+          : apkProgress.state === 'permission_required'
+            ? 'Permission Needed'
+            : apkProgress.state === 'installing'
+              ? 'Installing'
+              : downloadingQuick
+                ? 'Updating…'
+                : hasFullUpdate
+                  ? updateInfo.isForced
+                    ? 'Required'
+                    : 'Update Available'
+                  : hasPending
+                    ? 'Ready to Apply'
+                    : 'Up to Date';
 
   const pillTone =
-    hasFullUpdate && updateInfo.isForced
+    apkProgress.state === 'error' || (hasFullUpdate && updateInfo.isForced)
       ? 'danger'
-      : hasFullUpdate || hasPending
+      : apkProgress.state === 'reconnecting' ||
+          apkProgress.state === 'permission_required' ||
+          hasFullUpdate ||
+          hasPending
         ? 'warning'
         : 'accent';
-
-  const cardTitle = downloadingQuick
-    ? 'Downloading Update…'
-    : hasFullUpdate
-      ? `Version ${updateInfo.latestVersion} Available`
-      : hasPending
-        ? `Version ${quickStatus.pendingVersion} Ready`
-        : `Beside v${currentVersion}`;
-
-  const cardBody = downloadingQuick
-    ? 'Downloading the latest improvements quietly in the background.'
-    : hasFullUpdate
-      ? updateInfo.releaseNotes
-      : hasPending
-        ? quickReleaseNotes ||
-          `Version ${quickStatus.pendingVersion} is downloaded and ready to apply.`
-        : 'You are on the latest version. Beside automatically downloads fixes and improvements in the background.';
 
   return (
     <View
@@ -151,25 +273,33 @@ export default function UpdatesScreen() {
       ]}
     >
       <View style={styles.header}>
-        <Pressable onPress={() => router.back()} hitSlop={8}>
-          <ArrowLeft size={20} color={theme.colors.primaryText} />
-        </Pressable>
+        {!updateInfo.isForced ? (
+          <Pressable onPress={() => router.back()} hitSlop={8}>
+            <ArrowLeft size={20} color={theme.colors.primaryText} />
+          </Pressable>
+        ) : null}
         <View style={{ flex: 1 }}>
           <Text style={[styles.title, { color: theme.colors.primaryText }]}>
             App Updates
           </Text>
           <Text style={{ color: theme.colors.secondaryText, fontSize: 12 }}>
-            Current version: v{currentVersion}
+            Installed: v{currentVersion}
           </Text>
         </View>
-        <StatusPill label={pillLabel} tone={pillTone} />
+        <StatusPill label={pillLabel} tone={pillTone} dot />
       </View>
 
       <ScrollView contentContainerStyle={styles.content}>
         <SurfaceCard elevated>
           <View style={styles.row}>
-            {hasPending || downloadingQuick ? (
-              <Sparkles size={22} color="#2DD4BF" />
+            {apkProgress.state === 'reconnecting' ? (
+              <WifiOff size={22} color={theme.colors.champagne} />
+            ) : apkProgress.state === 'error' ? (
+              <AlertTriangle size={22} color={theme.colors.danger} />
+            ) : apkProgress.state === 'verifying' || apkProgress.state === 'installing' ? (
+              <ShieldCheck size={22} color="#72D6B0" />
+            ) : hasPending || downloadingQuick ? (
+              <Sparkles size={22} color="#72D6B0" />
             ) : (
               <CheckCircle2
                 size={22}
@@ -178,18 +308,27 @@ export default function UpdatesScreen() {
             )}
             <View style={{ flex: 1, gap: 4 }}>
               <Text style={{ color: theme.colors.primaryText, fontSize: 16, fontWeight: '700' }}>
-                {cardTitle}
+                {hasFullUpdate
+                  ? `Beside v${updateInfo.latestVersion} Available`
+                  : hasPending
+                    ? `Version ${quickStatus.pendingVersion} Ready`
+                    : `Beside v${currentVersion}`}
               </Text>
               <Text style={{ color: theme.colors.secondaryText, fontSize: 13, lineHeight: 19 }}>
-                {cardBody}
+                {hasFullUpdate
+                  ? updateInfo.releaseNotes || 'A newer version of Beside is ready to install right here.'
+                  : hasPending
+                    ? quickReleaseNotes ||
+                      `Version ${quickStatus.pendingVersion} is downloaded and ready to apply.`
+                    : 'You are on the latest version. Beside will notify you immediately when a new release is published.'}
               </Text>
               {quickStatus.lastError ? (
-                <Text style={{ color: '#F59E0B', fontSize: 12, marginTop: 2 }}>
+                <Text style={{ color: theme.colors.champagne, fontSize: 12, marginTop: 2 }}>
                   {quickStatus.lastError}
                 </Text>
               ) : null}
               {statusNote ? (
-                <Text style={{ color: '#2DD4BF', fontSize: 12, marginTop: 2 }}>
+                <Text style={{ color: '#72D6B0', fontSize: 12, marginTop: 2 }}>
                   {statusNote}
                 </Text>
               ) : null}
@@ -197,31 +336,158 @@ export default function UpdatesScreen() {
           </View>
         </SurfaceCard>
 
-        {hasFullUpdate ? (
+        {hasFullUpdate || apkProgress.state !== 'idle' ? (
+          <SurfaceCard>
+            <View style={{ gap: 12 }}>
+              <View style={styles.metaRow}>
+                <Text style={{ color: theme.colors.primaryText, fontSize: 14, fontWeight: '700' }}>
+                  {apkProgress.state === 'idle'
+                    ? 'Ready to Download'
+                    : apkProgress.state === 'connecting'
+                      ? 'Connecting…'
+                      : apkProgress.state === 'downloading'
+                        ? `Downloading… ${progressPct}%`
+                        : apkProgress.state === 'reconnecting'
+                          ? `Reconnecting (attempt ${apkProgress.attempt})…`
+                          : apkProgress.state === 'verifying'
+                            ? 'Verifying SHA-256…'
+                            : apkProgress.state === 'permission_required'
+                              ? 'Allow Install Permission'
+                              : apkProgress.state === 'installing'
+                                ? 'Launching Installer…'
+                                : apkProgress.state === 'cancelled'
+                                  ? 'Download Paused'
+                                  : 'Download Failed'}
+                </Text>
+                {apkProgress.state === 'downloading' || apkProgress.state === 'reconnecting' ? (
+                  <Text style={{ color: theme.colors.primaryAccent, fontSize: 12, fontWeight: '700' }}>
+                    {formatEtaSeconds(apkProgress.etaSeconds)}
+                  </Text>
+                ) : null}
+              </View>
+
+              <View
+                style={[
+                  styles.progressTrack,
+                  { backgroundColor: theme.colors.elevatedSurface },
+                ]}
+              >
+                <View
+                  style={[
+                    styles.progressFill,
+                    {
+                      width: `${apkProgress.state === 'verifying' || apkProgress.state === 'installing' || apkProgress.state === 'permission_required' ? 100 : progressPct}%`,
+                      backgroundColor:
+                        apkProgress.state === 'error'
+                          ? theme.colors.danger
+                          : apkProgress.state === 'reconnecting'
+                            ? theme.colors.champagne
+                            : apkProgress.state === 'installing' || apkProgress.state === 'verifying'
+                              ? '#72D6B0'
+                              : theme.colors.primaryAccent,
+                    },
+                  ]}
+                />
+              </View>
+
+              <View style={styles.metaRow}>
+                <Text style={[styles.monoText, { color: theme.colors.secondaryText }]}>
+                  {formatBytes(downloadedBytes)} / {totalBytes > 0 ? formatBytes(totalBytes) : '—'}
+                </Text>
+                <Text style={[styles.monoText, { color: theme.colors.secondaryText }]}>
+                  {apkProgress.state === 'downloading'
+                    ? formatSpeed(apkProgress.speedBytesPerSec)
+                    : updateInfo.sha256
+                      ? `SHA-256: ${updateInfo.sha256.slice(0, 10)}…`
+                      : 'Verified inside app'}
+                </Text>
+              </View>
+
+              {apkProgress.message ? (
+                <Text
+                  style={{
+                    color:
+                      apkProgress.state === 'error'
+                        ? theme.colors.danger
+                        : apkProgress.state === 'reconnecting' || apkProgress.state === 'permission_required'
+                          ? theme.colors.champagne
+                          : theme.colors.secondaryText,
+                    fontSize: 12,
+                    lineHeight: 17,
+                  }}
+                >
+                  {apkProgress.message}
+                </Text>
+              ) : null}
+
+              {apkProgress.state === 'permission_required' ? (
+                <SnappyPressable
+                  onPress={onGrantAndInstall}
+                  style={[
+                    styles.btn,
+                    {
+                      backgroundColor: theme.colors.champagne,
+                      borderColor: theme.colors.champagne,
+                      borderRadius: theme.radii.card,
+                    },
+                  ]}
+                >
+                  <ShieldCheck size={16} color="#121016" />
+                  <Text style={{ color: '#121016', fontWeight: '700', fontSize: 14 }}>
+                    Allow App Installs &amp; Continue
+                  </Text>
+                </SnappyPressable>
+              ) : isApkActive ? (
+                <SnappyPressable
+                  onPress={onCancel}
+                  style={[
+                    styles.btn,
+                    {
+                      backgroundColor: theme.colors.surface,
+                      borderColor: theme.colors.border,
+                      borderRadius: theme.radii.card,
+                    },
+                  ]}
+                >
+                  <X size={16} color={theme.colors.primaryText} />
+                  <Text style={{ color: theme.colors.primaryText, fontWeight: '700', fontSize: 14 }}>
+                    Pause Download
+                  </Text>
+                </SnappyPressable>
+              ) : hasFullUpdate ? (
+                <SnappyPressable
+                  onPress={startApkUpdate}
+                  style={[
+                    styles.btn,
+                    {
+                      backgroundColor: theme.colors.primaryAccent,
+                      borderColor: theme.colors.primaryAccent,
+                      borderRadius: theme.radii.card,
+                    },
+                  ]}
+                >
+                  <Download size={16} color="#121016" />
+                  <Text style={{ color: '#121016', fontWeight: '700', fontSize: 14 }}>
+                    {apkProgress.state === 'cancelled' || apkProgress.state === 'error'
+                      ? `Resume Update v${updateInfo.latestVersion}`
+                      : apkProgress.state === 'installing'
+                        ? `Open Installer (v${updateInfo.latestVersion})`
+                        : `Download & Install v${updateInfo.latestVersion}`}
+                  </Text>
+                </SnappyPressable>
+              ) : null}
+            </View>
+          </SurfaceCard>
+        ) : null}
+
+        {hasPending && !hasFullUpdate ? (
           <SnappyPressable
-            onPress={() => Linking.openURL(updateInfo.downloadUrl)}
+            onPress={() => restartNativeApp()}
             style={[
               styles.btn,
               {
-                backgroundColor: theme.colors.primaryAccent,
-                borderColor: theme.colors.primaryAccent,
-                borderRadius: theme.radii.card,
-              },
-            ]}
-          >
-            <Download size={16} color="#121016" />
-            <Text style={{ color: '#121016', fontWeight: '700', fontSize: 14 }}>
-              Download Beside v{updateInfo.latestVersion}
-            </Text>
-          </SnappyPressable>
-        ) : hasPending ? (
-          <SnappyPressable
-            onPress={onApplyNow}
-            style={[
-              styles.btn,
-              {
-                backgroundColor: '#2DD4BF',
-                borderColor: '#2DD4BF',
+                backgroundColor: '#72D6B0',
+                borderColor: '#72D6B0',
                 borderRadius: theme.radii.card,
               },
             ]}
@@ -235,14 +501,14 @@ export default function UpdatesScreen() {
 
         <SnappyPressable
           onPress={onCheck}
-          disabled={checking}
+          disabled={checking || isApkActive}
           style={[
             styles.btn,
             {
               backgroundColor: theme.colors.elevatedSurface,
               borderColor: theme.colors.border,
               borderRadius: theme.radii.card,
-              opacity: checking ? 0.65 : 1,
+              opacity: checking || isApkActive ? 0.65 : 1,
             },
           ]}
         >
@@ -254,7 +520,13 @@ export default function UpdatesScreen() {
 
         {quickStatus.hasOtaBundle ? (
           <SnappyPressable
-            onPress={onRestoreOriginal}
+            onPress={async () => {
+              const ok = await rollbackNativeOtaBundle();
+              if (ok) {
+                setStatusNote('Restoring previous version…');
+                await restartNativeApp();
+              }
+            }}
             style={[
               styles.btn,
               {
@@ -287,6 +559,25 @@ const styles = StyleSheet.create({
   title: { fontSize: 19, fontWeight: '700' },
   content: { padding: 16, gap: 12 },
   row: { flexDirection: 'row', alignItems: 'flex-start', gap: 12 },
+  metaRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 8,
+  },
+  progressTrack: {
+    height: 10,
+    borderRadius: 999,
+    overflow: 'hidden',
+  },
+  progressFill: {
+    height: '100%',
+    borderRadius: 999,
+  },
+  monoText: {
+    fontSize: 12,
+    fontVariant: ['tabular-nums'],
+  },
   btn: {
     flexDirection: 'row',
     alignItems: 'center',

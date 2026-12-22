@@ -39,7 +39,7 @@ function applyRealtimeTracking(tracking, service) {
           val needsInitialOrHeartbeat = lastUploadedFixMs == 0L || (now - lastLocationAttemptMs >= 600_000L)
           if (!moving && !needsInitialOrHeartbeat) return@scheduleWithFixedDelay
           val battery = BesideBackgroundPrefs.readBatteryStatus(applicationContext)
-          val profile = getSharedPreferences("beside_tracking_profile", Context.MODE_PRIVATE).getString("profile", "balanced")
+          val profile = BesideBackgroundPrefs.getTrackingProfile(applicationContext)
           val baseInterval = if (profile == "battery_saver") 15_000L else 8_000L
           val interval = if (battery.second) baseInterval else when {
             battery.first <= 10 -> 30_000L
@@ -69,17 +69,18 @@ function applyRealtimeTracking(tracking, service) {
       `${read(path.join(snippets, 'moving-location-sync.kt.txt'))}
     fun runSingleSyncCycle(context: Context, moving: Boolean = false) {`);
     service = section(service, '        val loc = getBestLastKnownLocation(context)',
-      '        val isPhoneActive =', '        val speedMps = if (moving) 1.0 else 0.0\n\n');
+      '        val isPhoneActive =', '        val speedMps: Double? = null\n\n');
     service = section(service, '        // 2. Upload self location + telemetry',
       '        // 2b. If currently sleeping', `        // Send occasional device status independently of location.
         val statusBody = JSONObject().apply {
           put("trackingStatus", "sharing_active")
-          put("batteryPercent", battery.first)
+          if (battery.first in 0..100) put("batteryPercent", battery.first)
           put("isCharging", battery.second)
           put("networkType", netType)
           put("carrierName", carrier)
-          put("wifiSsid", wifiSsid)
+          if (netType == "wifi") put("wifiSsid", wifiSsid)
           put("signalStrengthLevel", signalLevel)
+          if (!moving) put("movementStatus", "unknown")
           put("isPhoneActive", isPhoneActive)
           put("lastPhoneActivityAt", lastPhoneActivityIso)
           put("isLikelySleeping", isSleeping)
@@ -105,7 +106,7 @@ function applyRealtimeTracking(tracking, service) {
             battery.first <= 20 -> 15_000L
             else -> 8_000L
           }`,
-    `          val profile = getSharedPreferences("beside_tracking_profile", Context.MODE_PRIVATE).getString("profile", "balanced")
+    `          val profile = BesideBackgroundPrefs.getTrackingProfile(applicationContext)
           val baseInterval = if (profile == "battery_saver") 15_000L else 8_000L
           val interval = if (battery.second) baseInterval else when {
             battery.first <= 10 -> 30_000L
@@ -123,7 +124,7 @@ function applyRealtimeTracking(tracking, service) {
     moduleSource = moduleSource.replace('    savedPlacesJson: String,\n    enabled: Boolean,',
       '    savedPlacesJson: String,\n    trackingProfile: String,\n    enabled: Boolean,');
     moduleSource = moduleSource.replace('      BesideBackgroundPrefs.saveConfig(',
-      '      reactContext.getSharedPreferences("beside_tracking_profile", Context.MODE_PRIVATE).edit().putString("profile", trackingProfile).apply()\n      BesideBackgroundPrefs.saveConfig(');
+      '      BesideBackgroundPrefs.saveTrackingProfile(reactContext, trackingProfile)\n      BesideBackgroundPrefs.saveConfig(');
   }
   if (!moduleSource.includes('// Stop background work when sharing is disabled.')) {
     const start = moduleSource.indexOf('  fun configureBackgroundSync(');
@@ -131,6 +132,7 @@ function applyRealtimeTracking(tracking, service) {
     if (start < 0 || end < 0) throw new Error('Cannot locate background configuration');
     const config = moduleSource.slice(start, end).replace('      promise.resolve(true)', `      // Stop background work when sharing is disabled.
       if (!enabled) {
+        BesideBackgroundPrefs.clearSessionState(reactContext)
         reactContext.stopService(Intent(reactContext, BesideLocationService::class.java))
         WorkManager.getInstance(reactContext).cancelUniqueWork(WORK_NAME)
       }

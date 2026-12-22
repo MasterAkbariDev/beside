@@ -2,6 +2,7 @@ package transport
 
 import (
 	"crypto/sha256"
+	"crypto/subtle"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
@@ -72,6 +73,9 @@ func (s *Server) handleGetOtaLatest(w http.ResponseWriter, r *http.Request) {
 		scheme = "https"
 	}
 	bundleUrl := fmt.Sprintf("%s://%s%s", scheme, r.Host, m.BundlePath)
+	if base := strings.TrimRight(strings.TrimSpace(s.PublicBaseURL), "/"); base != "" {
+		bundleUrl = base + m.BundlePath
+	}
 
 	writeJSON(w, http.StatusOK, map[string]any{
 		"hasUpdate":      true,
@@ -91,7 +95,7 @@ func (s *Server) handlePublishOta(w http.ResponseWriter, r *http.Request) {
 	if secret == "" {
 		secret = strings.TrimSpace(r.FormValue("adminSecret"))
 	}
-	if secret == "" || secret != s.AdminSecret {
+	if s.AdminSecret == "" || secret == "" || subtle.ConstantTimeCompare([]byte(secret), []byte(s.AdminSecret)) != 1 {
 		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "invalid admin secret"})
 		return
 	}

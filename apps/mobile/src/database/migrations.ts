@@ -1,4 +1,8 @@
-import { SCHEMA_V1_STATEMENTS, SCHEMA_V2_STATEMENTS } from './schema';
+import {
+  SCHEMA_V1_STATEMENTS,
+  SCHEMA_V2_STATEMENTS,
+  SCHEMA_V3_STATEMENTS,
+} from './schema';
 
 export interface SqliteExecutor {
   execAsync: (sql: string) => Promise<void>;
@@ -23,6 +27,11 @@ export const MIGRATIONS: readonly Migration[] = [
     version: 2,
     name: 'partner_messages_table',
     statements: SCHEMA_V2_STATEMENTS,
+  },
+  {
+    version: 3,
+    name: 'partner_messages_kind_column',
+    statements: SCHEMA_V3_STATEMENTS,
   },
 ];
 

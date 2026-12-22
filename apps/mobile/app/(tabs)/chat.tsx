@@ -1,7 +1,8 @@
-import React, { useCallback, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { useFocusEffect } from 'expo-router';
 import {
   FlatList,
+  Keyboard,
   KeyboardAvoidingView,
   Platform,
   Pressable,
@@ -27,6 +28,8 @@ import {
 import { useTheme } from '../../src/theme/ThemeProvider';
 import { useAppStore } from '../../src/stores/useAppStore';
 import { formatCompactTime } from '../../src/utils/format';
+import { useNow } from '../../src/hooks/useNow';
+import { shouldHideQuickCheckIns } from '../../src/features/chat/quickBarVisibility';
 import { SnappyPressable } from '../../src/components/SnappyPressable';
 import { UserAvatar } from '../../src/components/UserAvatar';
 import {
@@ -78,11 +81,31 @@ export default function ChatTabScreen() {
   const t = getTranslations(language);
   const isRtl = language === 'fa';
 
+  const nowMs = useNow(30_000);
+  const [composerFocused, setComposerFocused] = useState(false);
+  const [keyboardVisible, setKeyboardVisible] = useState(false);
+
+  useEffect(() => {
+    const showEvent = Platform.OS === 'ios' ? 'keyboardWillShow' : 'keyboardDidShow';
+    const hideEvent = Platform.OS === 'ios' ? 'keyboardWillHide' : 'keyboardDidHide';
+    const showSub = Keyboard.addListener(showEvent, () => setKeyboardVisible(true));
+    const hideSub = Keyboard.addListener(hideEvent, () => setKeyboardVisible(false));
+    return () => {
+      showSub.remove();
+      hideSub.remove();
+    };
+  }, []);
+
   useFocusEffect(
     useCallback(() => {
       markChatRead();
+      return () => {
+        setComposerFocused(false);
+      };
     }, [markChatRead]),
   );
+
+  const hideQuickCheckIns = shouldHideQuickCheckIns(composerFocused, keyboardVisible);
 
   const [draft, setDraft] = useState('');
   const [searchOpen, setSearchOpen] = useState(false);
@@ -209,7 +232,7 @@ export default function ChatTabScreen() {
               )}
               <Text style={{ color: theme.colors.secondaryText, fontSize: 12 }}>
                 {localizeSystemEventText(msg.text, language)} •{' '}
-                {formatCompactTime(msg.timestamp, Date.now(), language)}
+                {formatCompactTime(msg.timestamp, nowMs, language)}
               </Text>
             </View>
           </View>
@@ -278,7 +301,7 @@ export default function ChatTabScreen() {
                     fontSize: 10,
                   }}
                 >
-                  {formatCompactTime(msg.timestamp, Date.now(), language)}
+                  {formatCompactTime(msg.timestamp, nowMs, language)}
                 </Text>
                 {isSelf ? (
                   msg.synced ? (
@@ -590,40 +613,42 @@ export default function ChatTabScreen() {
         }
       />
 
-      {/* Large, easy-to-tap Quick Check-in Chips */}
-      <ScrollView
-        horizontal
-        showsHorizontalScrollIndicator={false}
-        keyboardShouldPersistTaps="handled"
-        style={styles.quickBar}
-        contentContainerStyle={styles.quickBarContent}
-      >
-        {t.chat.quickNotes.map((note) => (
-          <SnappyPressable
-            key={note}
-            onPress={() => sendPartnerMessage(note, 'check_in')}
-            style={[
-              styles.quickChip,
-              {
-                backgroundColor: theme.colors.elevatedSurface,
-                borderColor: theme.colors.primaryAccent,
-                borderRadius: theme.radii.pill,
-              },
-            ]}
-          >
-            <Heart size={12} color={theme.colors.primaryAccent} />
-            <Text
-              style={{
-                color: theme.colors.primaryText,
-                fontSize: 13,
-                fontWeight: '600',
-              }}
+      {/* Large, easy-to-tap Quick Check-in Chips (hidden only when composer is focused AND keyboard is visible) */}
+      {!hideQuickCheckIns ? (
+        <ScrollView
+          horizontal
+          showsHorizontalScrollIndicator={false}
+          keyboardShouldPersistTaps="handled"
+          style={styles.quickBar}
+          contentContainerStyle={styles.quickBarContent}
+        >
+          {t.chat.quickNotes.map((note) => (
+            <SnappyPressable
+              key={note}
+              onPress={() => sendPartnerMessage(note, 'check_in')}
+              style={[
+                styles.quickChip,
+                {
+                  backgroundColor: theme.colors.elevatedSurface,
+                  borderColor: theme.colors.primaryAccent,
+                  borderRadius: theme.radii.pill,
+                },
+              ]}
             >
-              {note}
-            </Text>
-          </SnappyPressable>
-        ))}
-      </ScrollView>
+              <Heart size={12} color={theme.colors.primaryAccent} />
+              <Text
+                style={{
+                  color: theme.colors.primaryText,
+                  fontSize: 13,
+                  fontWeight: '600',
+                }}
+              >
+                {note}
+              </Text>
+            </SnappyPressable>
+          ))}
+        </ScrollView>
+      ) : null}
 
       {replyTarget ? (
         <View
@@ -660,6 +685,8 @@ export default function ChatTabScreen() {
         <TextInput
           value={draft}
           onChangeText={setDraft}
+          onFocus={() => setComposerFocused(true)}
+          onBlur={() => setComposerFocused(false)}
           placeholder={`${t.chat.writeNote} ${partner.name}…`}
           placeholderTextColor={theme.colors.muted}
           style={[

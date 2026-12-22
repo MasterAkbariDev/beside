@@ -24,6 +24,8 @@ import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import java.io.File
 import java.io.FileOutputStream
+import java.io.RandomAccessFile
+import org.json.JSONArray
 import org.json.JSONObject
 import java.text.SimpleDateFormat
 import java.util.Calendar
@@ -40,7 +42,9 @@ object BesideBackgroundPrefs {
 
   const val PERSISTENT_CHANNEL_ID = "beside_persistent_partner"
   const val EVENT_CHANNEL_ID = "beside_partner_events"
+  const val UPDATE_CHANNEL_ID = "beside_app_updates"
   const val PERSISTENT_NOTIF_ID = 4102
+  const val UPDATE_NOTIF_ID = 4109
 
   @Volatile
   var overrideNetworkType: Int = 0 // TelephonyDisplayInfo.OVERRIDE_NETWORK_TYPE_*
@@ -50,31 +54,51 @@ object BesideBackgroundPrefs {
   private fun stateFile(context: Context): File =
     File(context.applicationContext.filesDir, "beside_bg_sync_state.json")
 
-  private fun readState(context: Context): JSONObject {
+  private fun lockFile(context: Context): File =
+    File(context.applicationContext.filesDir, "beside_bg_sync_state.lock")
+
+  private fun <T> withCrossProcessLock(context: Context, block: () -> T): T {
     synchronized(stateLock) {
-      val f = stateFile(context)
-      if (f.exists()) {
-        try {
-          val raw = f.readText(Charsets.UTF_8)
-          if (raw.isNotBlank()) return JSONObject(raw)
-        } catch (_: Exception) {}
+      return try {
+        val lf = lockFile(context)
+        lf.parentFile?.mkdirs()
+        RandomAccessFile(lf, "rw").use { raf ->
+          raf.channel.lock().use {
+            block()
+          }
+        }
+      } catch (_: Exception) {
+        block()
       }
-      // One-time migration from legacy SharedPreferences
-      val sp = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-      val obj = JSONObject()
-      for ((k, v) in sp.all) {
-        if (v != null) obj.put(k, v)
-      }
-      if (obj.length() > 0) {
-        writeStateLocked(context, obj)
-      }
-      return obj
     }
   }
 
+  private fun readStateLocked(context: Context): JSONObject {
+    val f = stateFile(context)
+    if (f.exists()) {
+      try {
+        val raw = f.readText(Charsets.UTF_8)
+        if (raw.isNotBlank()) return JSONObject(raw)
+      } catch (_: Exception) {}
+    }
+    // One-time migration from legacy SharedPreferences
+    val sp = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+    val obj = JSONObject()
+    for ((k, v) in sp.all) {
+      if (v != null) obj.put(k, v)
+    }
+    if (obj.length() > 0) {
+      writeStateLocked(context, obj)
+    }
+    return obj
+  }
+
+  private fun readState(context: Context): JSONObject =
+    withCrossProcessLock(context) { readStateLocked(context) }
+
   private fun updateState(context: Context, mutate: (JSONObject) -> Unit) {
-    synchronized(stateLock) {
-      val obj = readState(context)
+    withCrossProcessLock(context) {
+      val obj = readStateLocked(context)
       mutate(obj)
       writeStateLocked(context, obj)
     }
@@ -141,6 +165,189 @@ object BesideBackgroundPrefs {
   fun getSavedPlacesJson(context: Context): String =
     readState(context).optString("saved_places_json", "[]").ifBlank { "[]" }
 
+  fun saveTrackingProfile(context: Context, profile: String) {
+    updateState(context) { obj ->
+      obj.put("tracking_profile", profile)
+    }
+  }
+
+  fun getTrackingProfile(context: Context): String =
+    readState(context).optString("tracking_profile", "balanced").ifBlank { "balanced" }
+
+  private fun locQueueFile(context: Context): File =
+    File(context.applicationContext.filesDir, "beside_bg_loc_queue.json")
+
+  private fun nativeAlertsFile(context: Context): File =
+    File(context.applicationContext.filesDir, "beside_native_alerts_queue.json")
+
+  fun setOverrideNetworkType(context: Context, value: Int) {
+    overrideNetworkType = value
+    updateState(context) { obj ->
+      obj.put("override_network_type", value)
+    }
+  }
+
+  fun getOverrideNetworkType(context: Context): Int {
+    val stored = readState(context).optInt("override_network_type", -1)
+    return if (stored >= 0) stored else overrideNetworkType
+  }
+
+  fun enqueuePendingLocation(context: Context, id: String, bodyJson: String) {
+    if (id.isBlank() || bodyJson.isBlank()) return
+    withCrossProcessLock(context) {
+      val f = locQueueFile(context)
+      val arr = try {
+        if (f.exists()) JSONArray(f.readText(Charsets.UTF_8)) else JSONArray()
+      } catch (_: Exception) {
+        JSONArray()
+      }
+      for (i in 0 until arr.length()) {
+        if (arr.optJSONObject(i)?.optString("id") == id) return@withCrossProcessLock
+      }
+      arr.put(
+        JSONObject()
+          .put("id", id)
+          .put("body", bodyJson)
+          .put("createdAtMs", System.currentTimeMillis())
+      )
+      val trimmed = JSONArray()
+      val start = (arr.length() - 100).coerceAtLeast(0)
+      for (i in start until arr.length()) {
+        trimmed.put(arr.get(i))
+      }
+      writeJsonArrayAtomic(f, trimmed)
+    }
+  }
+
+  fun peekPendingLocations(context: Context, limit: Int = 20): List<Pair<String, String>> {
+    return withCrossProcessLock(context) {
+      val f = locQueueFile(context)
+      if (!f.exists()) return@withCrossProcessLock emptyList()
+      val arr = try {
+        JSONArray(f.readText(Charsets.UTF_8))
+      } catch (_: Exception) {
+        return@withCrossProcessLock emptyList()
+      }
+      val out = mutableListOf<Pair<String, String>>()
+      val count = arr.length().coerceAtMost(limit)
+      for (i in 0 until count) {
+        val obj = arr.optJSONObject(i) ?: continue
+        val id = obj.optString("id")
+        val body = obj.optString("body")
+        if (id.isNotBlank() && body.isNotBlank()) {
+          out.add(Pair(id, body))
+        }
+      }
+      out
+    }
+  }
+
+  fun removePendingLocations(context: Context, ids: Set<String>) {
+    if (ids.isEmpty()) return
+    withCrossProcessLock(context) {
+      val f = locQueueFile(context)
+      if (!f.exists()) return@withCrossProcessLock
+      val arr = try {
+        JSONArray(f.readText(Charsets.UTF_8))
+      } catch (_: Exception) {
+        return@withCrossProcessLock
+      }
+      val kept = JSONArray()
+      for (i in 0 until arr.length()) {
+        val obj = arr.optJSONObject(i) ?: continue
+        if (!ids.contains(obj.optString("id"))) {
+          kept.put(obj)
+        }
+      }
+      writeJsonArrayAtomic(f, kept)
+    }
+  }
+
+  fun appendNativeAlert(context: Context, id: String, category: String, title: String, description: String, timestampIso: String) {
+    if (title.isBlank()) return
+    withCrossProcessLock(context) {
+      val f = nativeAlertsFile(context)
+      val arr = try {
+        if (f.exists()) JSONArray(f.readText(Charsets.UTF_8)) else JSONArray()
+      } catch (_: Exception) {
+        JSONArray()
+      }
+      arr.put(
+        JSONObject()
+          .put("id", id)
+          .put("category", category)
+          .put("title", title)
+          .put("description", description)
+          .put("timestamp", timestampIso)
+      )
+      val trimmed = JSONArray()
+      val start = (arr.length() - 50).coerceAtLeast(0)
+      for (i in start until arr.length()) {
+        trimmed.put(arr.get(i))
+      }
+      writeJsonArrayAtomic(f, trimmed)
+    }
+  }
+
+  fun consumePendingNativeAlerts(context: Context): List<JSONObject> {
+    return withCrossProcessLock(context) {
+      val f = nativeAlertsFile(context)
+      if (!f.exists()) return@withCrossProcessLock emptyList()
+      val arr = try {
+        JSONArray(f.readText(Charsets.UTF_8))
+      } catch (_: Exception) {
+        JSONArray()
+      }
+      val out = mutableListOf<JSONObject>()
+      for (i in 0 until arr.length()) {
+        val obj = arr.optJSONObject(i)
+        if (obj != null) out.add(obj)
+      }
+      try { f.delete() } catch (_: Exception) {}
+      out
+    }
+  }
+
+  private fun writeJsonArrayAtomic(target: File, arr: JSONArray) {
+    try {
+      val tmp = File(target.parentFile, "${target.name}.tmp.${android.os.Process.myPid()}")
+      FileOutputStream(tmp).use { fos ->
+        fos.write(arr.toString().toByteArray(Charsets.UTF_8))
+        fos.fd.sync()
+      }
+      if (!tmp.renameTo(target)) {
+        tmp.copyTo(target, overwrite = true)
+        tmp.delete()
+      }
+    } catch (_: Exception) {}
+  }
+
+  fun clearSessionState(context: Context) {
+    updateState(context) { obj ->
+      obj.put("access_token", "")
+      obj.put("refresh_token", "")
+      obj.put("user_id", "")
+      obj.put("saved_places_json", "[]")
+      obj.put("last_message_id", "")
+      obj.put("is_likely_sleeping", false)
+      obj.put("sleep_started_at", "")
+      obj.put("screen_off_since_ms", 0L)
+      obj.put("tracking_enabled", false)
+    }
+    try {
+      File(context.applicationContext.filesDir, "beside_partner_presence.json").delete()
+    } catch (_: Exception) {}
+    try {
+      locQueueFile(context).delete()
+    } catch (_: Exception) {}
+    try {
+      nativeAlertsFile(context).delete()
+    } catch (_: Exception) {}
+    try {
+      context.applicationContext.getSharedPreferences("beside_partner_battery", Context.MODE_PRIVATE).edit().clear().apply()
+    } catch (_: Exception) {}
+  }
+
   fun isTrackingEnabled(context: Context): Boolean =
     readState(context).optBoolean("tracking_enabled", false)
 
@@ -172,6 +379,67 @@ object BesideBackgroundPrefs {
 
   fun getLastPartnerPlaceTimestamp(context: Context): Long =
     readState(context).optLong("last_partner_place_ts", 0L)
+
+  fun getLastNotifiedApkVersion(context: Context): String =
+    readState(context).optString("last_notified_apk_version", "")
+
+  fun setLastNotifiedApkVersion(context: Context, version: String) {
+    updateState(context) { obj ->
+      obj.put("last_notified_apk_version", version)
+    }
+  }
+
+  fun showUpdateAvailableNotification(
+    context: Context,
+    version: String,
+    notes: String,
+    isForced: Boolean
+  ) {
+    try {
+      val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+        if (manager.getNotificationChannel(UPDATE_CHANNEL_ID) == null) {
+          val channel = NotificationChannel(
+            UPDATE_CHANNEL_ID,
+            "App Updates",
+            NotificationManager.IMPORTANCE_HIGH
+          ).apply {
+            description = "Instant alerts when a new Beside APK update is ready"
+          }
+          manager.createNotificationChannel(channel)
+        }
+      }
+      val deepLink = Intent(Intent.ACTION_VIEW, android.net.Uri.parse("beside://updates?autostart=1")).apply {
+        setPackage(context.packageName)
+        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+      }
+      val pending = PendingIntent.getActivity(
+        context,
+        4109,
+        deepLink,
+        PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+      )
+      val statIcon = context.resources.getIdentifier("ic_stat_beside", "drawable", context.packageName)
+      val iconRes =
+        if (statIcon != 0) statIcon
+        else if (context.applicationInfo.icon != 0) context.applicationInfo.icon
+        else android.R.drawable.stat_sys_download_done
+      val title = if (isForced) "Required update: Beside v$version" else "Beside v$version is available"
+      val body = notes.ifBlank { "Tap to download and install inside Beside." }
+      val notif = NotificationCompat.Builder(context, UPDATE_CHANNEL_ID)
+        .setContentTitle(title)
+        .setContentText(body)
+        .setStyle(NotificationCompat.BigTextStyle().bigText(body))
+        .setSmallIcon(iconRes)
+        .setColor(0xFFF08A9D.toInt())
+        .setPriority(NotificationCompat.PRIORITY_HIGH)
+        .setDefaults(NotificationCompat.DEFAULT_ALL)
+        .setAutoCancel(true)
+        .setContentIntent(pending)
+        .build()
+      manager.notify(UPDATE_NOTIF_ID, notif)
+    } catch (_: Exception) {}
+  }
 
   fun getLastMessageId(context: Context): String =
     readState(context).optString("last_message_id", "")
@@ -238,13 +506,18 @@ object BesideBackgroundPrefs {
   }
 
   /**
-   * Evaluates whether the user is likely sleeping based on continuous screen-off duration
-   * while stationary. Uses a 45-minute threshold during night/morning hours (21:00–11:00)
-   * and a 90-minute threshold during daytime naps.
+   * Estimates likely night-time rest from continuous screen-off duration while not moving.
+   * Deliberately avoids labeling daytime desk-idle (09:00–22:00) as sleep.
+   * This is an estimate — never medical sleep-stage telemetry.
    */
-  fun evaluateSelfSleepState(context: Context, speedMps: Double): Pair<Boolean, String> {
-    if (isPhoneInteractive(context) || speedMps > 0.6) {
+  fun evaluateSelfSleepState(context: Context, speedMps: Double?): Pair<Boolean, String> {
+    if (isPhoneInteractive(context) || (speedMps != null && speedMps.isFinite() && speedMps > 0.6)) {
       recordPhoneActiveNow(context)
+      return Pair(false, "")
+    }
+    val hour = Calendar.getInstance().get(Calendar.HOUR_OF_DAY)
+    val isNightHours = hour >= 22 || hour < 9
+    if (!isNightHours) {
       return Pair(false, "")
     }
     var offSince = getScreenOffSinceMs(context)
@@ -252,10 +525,7 @@ object BesideBackgroundPrefs {
       offSince = getLastPhoneActivityMs(context)
     }
     val offMinutes = ((System.currentTimeMillis() - offSince) / 60_000L).coerceAtLeast(0L)
-    val hour = Calendar.getInstance().get(Calendar.HOUR_OF_DAY)
-    val isSleepHours = hour >= 21 || hour < 11
-    val thresholdMin = if (isSleepHours) 45L else 90L
-    return if (offMinutes >= thresholdMin) {
+    return if (offMinutes >= 60L) {
       val startedIso = formatIsoUtc(offSince)
       setSleepState(context, true, startedIso)
       Pair(true, startedIso)
@@ -288,9 +558,9 @@ object BesideBackgroundPrefs {
       val status = intent?.getIntExtra(BatteryManager.EXTRA_STATUS, -1) ?: -1
       val isCharging = status == BatteryManager.BATTERY_STATUS_CHARGING ||
         status == BatteryManager.BATTERY_STATUS_FULL
-      Pair(if (pct in 0..100) pct else 100, isCharging)
+      Pair(if (pct in 0..100) pct else -1, isCharging)
     } catch (_: Exception) {
-      Pair(100, false)
+      Pair(-1, false)
     }
   }
 
@@ -317,7 +587,7 @@ object BesideBackgroundPrefs {
       }
 
       // Check Android 11+ TelephonyDisplayInfo override for 5G / 4.5G (LTE+ / LTE_CA / LTE_ADVANCED_PRO)
-      when (overrideNetworkType) {
+      when (getOverrideNetworkType(context)) {
         3, 5 -> return "5g" // OVERRIDE_NETWORK_TYPE_NR_NSA / NR_NSA_MMWAVE / NR_ADVANCED
         1, 2 -> return "4.5g" // OVERRIDE_NETWORK_TYPE_LTE_CA / OVERRIDE_NETWORK_TYPE_LTE_ADVANCED_PRO
       }
@@ -349,7 +619,7 @@ object BesideBackgroundPrefs {
         else -> "4g"
       }
     } catch (_: Exception) {
-      "4g"
+      "offline"
     }
   }
 
@@ -565,6 +835,15 @@ object BesideBackgroundPrefs {
         .build()
 
       manager.notify((System.currentTimeMillis() % 100000).toInt() + 2000, notification)
+      val nowMs = System.currentTimeMillis()
+      appendNativeAlert(
+        context = context,
+        id = "native-$nowMs-${title.hashCode()}",
+        category = if (title.contains("battery", ignoreCase = true) || title.contains("باتری")) "battery" else "status",
+        title = title,
+        description = body,
+        timestampIso = formatIsoUtc(nowMs)
+      )
     } catch (_: Exception) {
       // Ignore notification errors
     }

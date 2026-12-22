@@ -3,28 +3,40 @@
       var token = BesideBackgroundPrefs.getAccessToken(context)
       val userId = BesideBackgroundPrefs.getUserId(context)
       if (baseUrl.isBlank() || token.isBlank() || userId.isBlank()) return false
-      val speed = if (loc.hasSpeed()) loc.speed.toDouble().coerceAtLeast(0.0) else 0.0
+      val hasSpeed = loc.hasSpeed() && loc.speed.isFinite() && loc.speed >= 0f
+      val speed = if (hasSpeed) loc.speed.toDouble() else Double.NaN
       val movement = when {
-        speed > 4.5 -> "driving"
-        speed > 2.4 -> "running"
-        else -> "walking"
+        !hasSpeed -> "unknown"
+        speed >= 8.0 -> "driving"
+        speed >= 4.5 -> "cycling"
+        speed >= 2.4 -> "running"
+        speed >= 0.6 -> "walking"
+        else -> "stationary"
       }
+      val sampleId = "bg-$userId-${loc.time}"
       val sample = JSONObject().apply {
-        put("id", "bg-$userId-${loc.time}")
+        put("id", sampleId)
         put("latitude", loc.latitude)
         put("longitude", loc.longitude)
         put("accuracyMeters", loc.accuracy.toDouble())
-        put("speedMps", speed)
+        if (hasSpeed) put("speedMps", speed)
         put("confidence", if (loc.accuracy <= 35f) "high" else "medium")
         put("recordedAt", BesideBackgroundPrefs.formatIsoUtc(loc.time))
       }
       val body = JSONObject().put("movementStatus", movement).put("samples", JSONArray().put(sample)).toString()
       var code = httpPostJson(context, "$baseUrl/v1/sync/locations", token, body)
       if (code == 401) {
-        token = refreshAccessToken(context, baseUrl) ?: return false
+        token = refreshAccessToken(context, baseUrl) ?: run {
+          BesideBackgroundPrefs.enqueuePendingLocation(context, sampleId, body)
+          return false
+        }
         code = httpPostJson(context, "$baseUrl/v1/sync/locations", token, body)
       }
-      return code in 200..299
+      if (code in 200..299) {
+        return true
+      }
+      BesideBackgroundPrefs.enqueuePendingLocation(context, sampleId, body)
+      return false
     }
 
     @Synchronized

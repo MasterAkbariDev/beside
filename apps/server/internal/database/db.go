@@ -131,20 +131,15 @@ func migrate(db *sql.DB) error {
 		`ALTER TABLE users ADD COLUMN is_likely_sleeping INTEGER NOT NULL DEFAULT 0;`,
 		`ALTER TABLE users ADD COLUMN sleep_started_at TEXT NOT NULL DEFAULT '';`,
 		`ALTER TABLE users ADD COLUMN current_app_name TEXT NOT NULL DEFAULT '';`,
+		`ALTER TABLE sleep_sessions ADD COLUMN sleep_start_at TEXT NOT NULL DEFAULT '';`,
+		`ALTER TABLE sleep_sessions ADD COLUMN wake_at TEXT NOT NULL DEFAULT '';`,
+		`ALTER TABLE app_versions ADD COLUMN sha256 TEXT NOT NULL DEFAULT '';`,
+		`ALTER TABLE app_versions ADD COLUMN size_bytes INTEGER NOT NULL DEFAULT 0;`,
+		`ALTER TABLE app_versions ADD COLUMN notify_users INTEGER NOT NULL DEFAULT 1;`,
 	}
 	for _, s := range alterStmts {
 		_, _ = db.Exec(s)
 	}
 
-	var count int
-	if err := db.QueryRow(`SELECT COUNT(*) FROM app_versions`).Scan(&count); err == nil && count == 0 {
-		_, _ = db.Exec(
-			`INSERT INTO app_versions (version, is_forced, release_notes, download_url, created_at) VALUES (?, ?, ?, ?, datetime('now'))`,
-			"1.0.0",
-			0,
-			"Initial Beside release with Midnight Twilight theme and adaptive tracking.",
-			"https://YOUR-DOMAIN.example/downloads/beside-latest.apk",
-		)
-	}
 	return nil
 }

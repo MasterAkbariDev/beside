@@ -22,30 +22,20 @@ import {
   TrackingProfile,
 } from '../types/domain';
 import {
-  MOCK_ALERTS,
-  MOCK_DIAGNOSTICS,
-  MOCK_OFFLINE_PACKAGES,
-  MOCK_PARTNER,
-  MOCK_PARTNER_MESSAGES,
-  MOCK_PLACE_SUGGESTIONS,
-  MOCK_SAVED_PLACES,
-  MOCK_SELF_LOCATION,
-  MOCK_SLEEP_REPORT,
-  MOCK_TIMELINE_ENTRIES,
-} from '../data/mockData';
-import { getDatabase } from '../database/client';
-import { SqliteExecutor } from '../database/migrations';
-import {
+  clearUserData,
   deletePlace,
+  deleteQueuedLocations,
   insertLocationPoint,
   insertPartnerMessage,
   listMapPackages,
   listNotifications,
   listPartnerMessages,
+  listPendingLocationQueue,
   listPlaces,
   listTimelineForDate,
   loadPreferences,
   markAllNotificationsRead,
+  markNotificationRead,
   pruneExpiredLocationPoints,
   savePreferences,
   seedInitialDataIfEmpty,
@@ -65,13 +55,16 @@ import { PARTNER_ONLINE_WINDOW_MS } from '../features/device-status/timing';
 import { TrackingEngine } from '../features/tracking/engine/TrackingEngine';
 import {
   configureNativeBackgroundSync,
+  consumePendingNativeAlerts,
   getNativeOtaStatus,
   getNativeTrackingEnvironment,
+  isNativeServiceRunning,
   isNativeTrackingAvailable,
   NativeTrackingEnvironment,
   requestAndroidLocationPermissions,
   requestNotificationPermission,
   sendPartnerEventNotification,
+  showNativeUpdateNotification,
   showPersistentPartnerNotification,
 } from '../features/tracking/providers/nativeBridge';
 import {
@@ -86,8 +79,18 @@ import {
   apiUpdateProfile,
   apiUpdateStatus,
 } from '../services/apiClient';
-import { formatCompactTime } from '../utils/format';
-import { haversineDistanceMeters } from '../features/location-intelligence/quality';
+import { formatCompactTime, formatLocalDateKey } from '../utils/format';
+import { compareSemVer } from '../utils/semver';
+import {
+  computeLocationPresentationState,
+  hasUsableLocation,
+  haversineDistanceMeters,
+  isValidCoordinates,
+  MOVEMENT_FRESH_MS,
+} from '../features/location-intelligence/quality';
+import { classifyMovementFromSpeed } from '../features/device-status/sleepReport';
+import { getDatabase } from '../database/client';
+import { SqliteExecutor } from '../database/migrations';
 import {
   enrichTimelineStreetNames,
   reconstructPartnerTimeline,
@@ -137,6 +140,14 @@ function pushPersistentPartnerBanner(state: {
       : p.carrierName
         ? `${baseGen} • ${p.carrierName}`
         : baseGen;
+  const hasLoc = hasUsableLocation(p.location);
+  const locAgeMs = hasLoc ? Date.now() - Date.parse(p.location.timestamp) : Infinity;
+  const moveLabel =
+    hasLoc && locAgeMs <= MOVEMENT_FRESH_MS
+      ? translateMovementStatus(p.movementStatus, state.language)
+      : isFa
+        ? 'نامشخص'
+        : 'Unknown';
   const placeOrMove = p.isLikelySleeping
     ? p.currentPlaceName
       ? isFa
@@ -149,15 +160,15 @@ function pushPersistentPartnerBanner(state: {
       ? isFa
         ? `در ${p.currentPlaceName}`
         : `At ${p.currentPlaceName}`
-      : translateMovementStatus(p.movementStatus, state.language);
-  const batteryText = !p.lastUpdatedAt
+      : moveLabel;
+  const batteryText = !p.lastSeenAt && !p.lastUpdatedAt
     ? '—'
     : `${p.batteryPercent}%${p.isCharging ? ' ⚡' : ''}`;
-  const timeText = p.lastUpdatedAt
-    ? formatCompactTime(p.lastUpdatedAt, Date.now(), state.language)
-    : isFa
-      ? 'زنده'
-      : 'Live';
+  const timeText = hasLoc
+    ? formatCompactTime(p.location.timestamp, Date.now(), state.language)
+    : p.lastSeenAt
+      ? formatCompactTime(p.lastSeenAt, Date.now(), state.language)
+      : '—';
   showPersistentPartnerNotification(
     p.name,
     placeOrMove,
@@ -281,7 +292,7 @@ interface AppState {
   offlinePackages: OfflineRegionPackage[];
   diagnostics: TrackingDiagnosticsSnapshot;
   partnerMessages: PartnerMessage[];
-  sleepReport: SleepReportSummary;
+  sleepReport: SleepReportSummary | null;
   sleepSessions: SleepSessionRecord[];
   trackingEnv: NativeTrackingEnvironment | null;
   updateInfo: AppUpdateInfo;
@@ -371,10 +382,36 @@ const trackingEngine = new TrackingEngine({
 
 const APP_VERSION = Constants.expoConfig?.version ?? appConfig.expo?.version ?? '1.0.0';
 
-const DEFAULT_SERVER_URL =
-  process.env.EXPO_PUBLIC_API_URL ?? 'https://api.example.com';
+const DEFAULT_SERVER_URL = (process.env.EXPO_PUBLIC_API_URL ?? '').trim().replace(/\/+$/, '');
 
 const IS_DEV_MODE = typeof __DEV__ !== 'undefined' && __DEV__;
+
+const EMPTY_SELF_LOCATION: LocationSample = {
+  id: 'unavailable',
+  coordinates: { latitude: Number.NaN, longitude: Number.NaN },
+  accuracyMeters: 0,
+  timestamp: '',
+  provider: 'fused',
+  speedMps: null,
+  headingDeg: null,
+  confidence: 'unavailable',
+  presentationState: 'unavailable',
+  isFiltered: false,
+};
+
+const EMPTY_DIAGNOSTICS: TrackingDiagnosticsSnapshot = {
+  locationRequestsPerHour: 0,
+  locationUpdatesReceived: 0,
+  averageAccuracyMeters: 0,
+  lastAcquisitionTimeMs: 0,
+  backgroundInterruptions: 0,
+  pendingSyncRecords: 0,
+  networkRequestsLastHour: 0,
+  rejectedOutliersCount: 0,
+  estimatedBatteryImpactPercentPerHour: 0,
+  activePolicyIntervalSec: 0,
+  activeState: 'stationary',
+};
 
 const EMPTY_PARTNER: PartnerProfile = {
   id: 'partner-unpaired',
@@ -384,14 +421,15 @@ const EMPTY_PARTNER: PartnerProfile = {
   avatarColor: '#F08A9D',
   isOnline: false,
   lastUpdatedAt: '',
+  lastSeenAt: '',
   location: {
     id: 'loc-empty',
-    coordinates: { latitude: 35.6997, longitude: 51.338 },
+    coordinates: { latitude: Number.NaN, longitude: Number.NaN },
     accuracyMeters: 0,
     timestamp: '',
     provider: 'fused',
-    speedMps: 0,
-    headingDeg: 0,
+    speedMps: null,
+    headingDeg: null,
     confidence: 'unavailable',
     presentationState: 'unavailable',
     isFiltered: true,
@@ -400,7 +438,7 @@ const EMPTY_PARTNER: PartnerProfile = {
   batteryPercent: 0,
   isCharging: false,
   networkType: 'offline',
-  movementStatus: 'stationary',
+  movementStatus: 'unknown',
   trackingStatus: 'location_unavailable',
   etaMinutes: null,
   etaDistanceKm: null,
@@ -409,42 +447,48 @@ const EMPTY_PARTNER: PartnerProfile = {
 };
 
 let partnerActivityExpiry: ReturnType<typeof setTimeout> | undefined;
+let timelineEnrichGen = 0;
 
 function locationFromUpdate(loc: {
   id?: string;
   latitude?: number;
   longitude?: number;
   accuracyMeters?: number;
-  speedMps?: number;
+  speedMps?: number | null;
   confidence?: string;
   recordedAt?: string;
 }): LocationSample | null {
-  if (!loc.id || typeof loc.latitude !== 'number' || typeof loc.longitude !== 'number' ||
-    typeof loc.accuracyMeters !== 'number' || !loc.recordedAt) return null;
+  if (
+    !loc.id ||
+    typeof loc.latitude !== 'number' ||
+    typeof loc.longitude !== 'number' ||
+    typeof loc.accuracyMeters !== 'number' ||
+    !loc.recordedAt
+  ) {
+    return null;
+  }
+  const coords = { latitude: loc.latitude, longitude: loc.longitude };
+  const ts = Date.parse(loc.recordedAt);
+  if (!isValidCoordinates(coords) || !Number.isFinite(ts) || !Number.isFinite(loc.accuracyMeters) || loc.accuracyMeters < 0) {
+    return null;
+  }
+  const normalizedIso = new Date(ts).toISOString();
   return {
     id: loc.id,
-    coordinates: { latitude: loc.latitude, longitude: loc.longitude },
+    coordinates: coords,
     accuracyMeters: loc.accuracyMeters,
-    speedMps: loc.speedMps ?? null,
+    speedMps: typeof loc.speedMps === 'number' && Number.isFinite(loc.speedMps) && loc.speedMps >= 0 ? loc.speedMps : null,
     headingDeg: null,
     provider: 'fused',
-    timestamp: loc.recordedAt,
+    timestamp: normalizedIso,
     confidence: loc.confidence === 'high' || loc.confidence === 'low' ? loc.confidence : 'medium',
-    presentationState: Date.now() - Date.parse(loc.recordedAt) < 60_000 ? 'fresh' : 'last_known',
+    presentationState: computeLocationPresentationState(normalizedIso, true, loc.accuracyMeters),
     isFiltered: false,
   };
 }
 
 export const useAppStore = create<AppState>((set, get) => ({
-  selfLocation: {
-    ...MOCK_SELF_LOCATION,
-    id: 'unavailable',
-    timestamp: '',
-    confidence: 'unavailable',
-    presentationState: 'unavailable',
-    speedMps: null,
-    headingDeg: null,
-  },
+  selfLocation: EMPTY_SELF_LOCATION,
   viewingPartnerActivity: false,
   setPartnerActivityViewing: (viewing) => {
     if (partnerActivityExpiry) clearTimeout(partnerActivityExpiry);
@@ -461,9 +505,9 @@ export const useAppStore = create<AppState>((set, get) => ({
   timelineEntries: [],
   alerts: [],
   offlinePackages: [],
-  diagnostics: MOCK_DIAGNOSTICS,
+  diagnostics: EMPTY_DIAGNOSTICS,
   partnerMessages: [],
-  sleepReport: MOCK_SLEEP_REPORT,
+  sleepReport: null,
   sleepSessions: [],
   trackingEnv: null,
   serverBaseUrl: DEFAULT_SERVER_URL,
@@ -473,7 +517,7 @@ export const useAppStore = create<AppState>((set, get) => ({
     isForced: false,
     updateAvailable: false,
     releaseNotes: 'You are on the latest Beside release.',
-    downloadUrl: `${DEFAULT_SERVER_URL}/downloads/beside-latest.apk`,
+    downloadUrl: DEFAULT_SERVER_URL ? `${DEFAULT_SERVER_URL}/downloads/beside-latest.apk` : '',
     checkedAt: null,
   },
 
@@ -505,6 +549,46 @@ export const useAppStore = create<AppState>((set, get) => ({
     syncNativeBackgroundConfig(get());
   },
   setAuthSession: async (session) => {
+    let prevUserId: string | null = get().authUserId;
+    try {
+      if (!prevUserId) {
+        prevUserId = await SecureStore.getItemAsync('beside_last_auth_user_id');
+      }
+    } catch {
+      // Ignore outside native runtime
+    }
+    const switchingAccounts = Boolean(session.userId && prevUserId !== session.userId);
+    if (switchingAccounts) {
+      if (partnerActivityExpiry) clearTimeout(partnerActivityExpiry);
+      timelineEnrichGen += 1;
+      partnerPresenceState = null;
+      set({
+        isPaired: false,
+        partner: EMPTY_PARTNER,
+        selfLocation: EMPTY_SELF_LOCATION,
+        savedPlaces: [],
+        placeSuggestions: [],
+        timelineEntries: [],
+        alerts: [],
+        partnerMessages: [],
+        sleepSessions: [],
+        unreadChatCount: 0,
+        viewingPartnerActivity: false,
+        partnerStatusPopup: null,
+        diagnostics: EMPTY_DIAGNOSTICS,
+      });
+      try {
+        const db = (await getDatabase()) as unknown as SqliteExecutor;
+        await clearUserData(db);
+      } catch {
+        // Ignore if SQLite unavailable in unit tests
+      }
+      try {
+        await SecureStore.deleteItemAsync('beside_last_read_message_id');
+      } catch {
+        // Ignore outside native runtime
+      }
+    }
     set({
       isAuthenticated: true,
       authUserId: session.userId,
@@ -513,38 +597,76 @@ export const useAppStore = create<AppState>((set, get) => ({
       authEmail: session.email,
     });
     try {
-      await SecureStore.setItemAsync(
-        'beside_auth_session',
-        JSON.stringify(session),
-      );
+      await Promise.all([
+        SecureStore.setItemAsync('beside_auth_session', JSON.stringify(session)),
+        SecureStore.setItemAsync('beside_last_auth_user_id', session.userId),
+      ]);
     } catch {
       // Ignore outside native runtime
     }
     syncNativeBackgroundConfig(get());
   },
   signOut: async () => {
+    if (partnerActivityExpiry) clearTimeout(partnerActivityExpiry);
+    timelineEnrichGen += 1;
+    partnerPresenceState = null;
     set({
       isAuthenticated: false,
       authUserId: null,
       authAccessToken: null,
       authRefreshToken: null,
       authEmail: null,
+      isPaired: false,
+      partner: EMPTY_PARTNER,
+      selfLocation: EMPTY_SELF_LOCATION,
+      savedPlaces: [],
+      placeSuggestions: [],
+      timelineEntries: [],
+      alerts: [],
+      partnerMessages: [],
+      sleepSessions: [],
+      unreadChatCount: 0,
+      viewingPartnerActivity: false,
+      partnerStatusPopup: null,
+      diagnostics: EMPTY_DIAGNOSTICS,
     });
     try {
-      await SecureStore.deleteItemAsync('beside_auth_session');
+      await Promise.all([
+        SecureStore.deleteItemAsync('beside_auth_session'),
+        SecureStore.deleteItemAsync('beside_last_read_message_id'),
+      ]);
     } catch {
-      // Ignore
+      // Ignore outside native runtime
     }
-    partnerPresenceState = null;
+    try {
+      const db = (await getDatabase()) as unknown as SqliteExecutor;
+      await clearUserData(db);
+    } catch {
+      // Ignore if SQLite unavailable in unit tests
+    }
     syncNativeBackgroundConfig(get());
+    pushPersistentPartnerBanner(get());
   },
-  markChatRead: () => set({ unreadChatCount: 0 }),
-  markAlertRead: (alertId) =>
+  markChatRead: () => {
+    const msgs = get().partnerMessages;
+    const lastId = msgs.length > 0 ? msgs[msgs.length - 1].id : '';
+    set({ unreadChatCount: 0 });
+    if (lastId) {
+      SecureStore.setItemAsync('beside_last_read_message_id', lastId).catch(() => { });
+    }
+  },
+  markAlertRead: (alertId) => {
     set((s) => ({
       alerts: s.alerts.map((a) =>
         a.id === alertId ? { ...a, isRead: true } : a,
       ),
-    })),
+    }));
+    getDatabase()
+      .then((db) =>
+        markNotificationRead(db as unknown as SqliteExecutor, alertId),
+      )
+      .catch(() => { });
+  },
   setAutoBatterySaverEnabled: (autoBatterySaverEnabled) =>
     set({ autoBatterySaverEnabled }),
   setServerBaseUrl: (serverBaseUrl) => set({ serverBaseUrl }),
@@ -584,6 +706,8 @@ export const useAppStore = create<AppState>((set, get) => ({
     if (st.isAuthenticated && st.authAccessToken) {
       apiUnpair(st.serverBaseUrl, st.authAccessToken).catch(() => { });
     }
+    timelineEnrichGen += 1;
+    partnerPresenceState = null;
     set({
       isPaired: false,
       partner: EMPTY_PARTNER,
@@ -591,12 +715,24 @@ export const useAppStore = create<AppState>((set, get) => ({
       placeSuggestions: [],
       partnerMessages: [],
       alerts: [],
+      timelineEntries: [],
+      sleepSessions: [],
+      unreadChatCount: 0,
+      partnerStatusPopup: null,
     });
+    getDatabase()
+      .then((db) => clearUserData(db as unknown as SqliteExecutor))
+      .catch(() => { });
+    SecureStore.deleteItemAsync('beside_last_read_message_id').catch(() => { });
+    syncNativeBackgroundConfig(get());
     pushPersistentPartnerBanner(get());
   },
   refreshTrackingEnvironment: async () => {
     try {
-      const env = await getNativeTrackingEnvironment();
+      const [env, svcRunning] = await Promise.all([
+        getNativeTrackingEnvironment(),
+        isNativeServiceRunning(),
+      ]);
       const state = get();
       let nextProfile = state.trackingProfile;
       if (
@@ -617,6 +753,7 @@ export const useAppStore = create<AppState>((set, get) => ({
         trackingEnv: env,
         trackingProfile: nextProfile,
         selfTrackingStatus: nextSelfStatus,
+        foregroundTrackingActive: svcRunning,
       });
       if (nextProfile !== state.trackingProfile) syncNativeBackgroundConfig(get());
       if (state.isAuthenticated && state.authAccessToken && (!isNativeTrackingAvailable() || statusChanged)) {
@@ -654,6 +791,49 @@ export const useAppStore = create<AppState>((set, get) => ({
   handleSseEvent: (rawData) => {
     const state = get();
     const isFa = state.language === 'fa';
+    if (rawData.startsWith('app_update:')) {
+      try {
+        const upd = JSON.parse(rawData.slice('app_update:'.length)) as {
+          latestVersion?: string;
+          isForced?: boolean;
+          releaseNotes?: string;
+          downloadUrl?: string;
+          sha256?: string;
+          sizeBytes?: number;
+          notifyUsers?: boolean;
+          publishedAt?: string;
+        };
+        if (upd.latestVersion) {
+          const current = state.updateInfo.currentVersion || APP_VERSION;
+          const isNewer = compareSemVer(upd.latestVersion, current) > 0;
+          set({
+            updateInfo: {
+              currentVersion: current,
+              latestVersion: isNewer ? upd.latestVersion : current,
+              isForced: isNewer && Boolean(upd.isForced),
+              updateAvailable: isNewer,
+              releaseNotes: upd.releaseNotes ?? '',
+              downloadUrl: upd.downloadUrl ?? '',
+              sha256: upd.sha256 ?? '',
+              sizeBytes: upd.sizeBytes ?? 0,
+              notifyUsers: upd.notifyUsers ?? true,
+              publishedAt: upd.publishedAt ?? '',
+              checkedAt: new Date().toISOString(),
+            },
+          });
+          if (isNewer && upd.notifyUsers !== false) {
+            showNativeUpdateNotification(
+              upd.latestVersion,
+              upd.releaseNotes ?? '',
+              Boolean(upd.isForced),
+            ).catch(() => { });
+          }
+        }
+      } catch {
+        // Ignore malformed app_update SSE payload
+      }
+      return;
+    }
     if (rawData.startsWith('partner_app_activity:')) {
       try {
         const activity = JSON.parse(rawData.slice('partner_app_activity:'.length)) as {
@@ -663,10 +843,13 @@ export const useAppStore = create<AppState>((set, get) => ({
         if (state.viewingPartnerActivity && activity.userId === state.partner.id &&
           typeof activity.currentAppName === 'string') {
           if (partnerActivityExpiry) clearTimeout(partnerActivityExpiry);
+          // Do NOT overwrite lastUpdatedAt or location.timestamp on app-activity heartbeats.
           set((s) => ({
             partner: {
-              ...s.partner, currentAppName: activity.currentAppName!,
-              isOnline: true, lastUpdatedAt: new Date().toISOString(),
+              ...s.partner,
+              currentAppName: activity.currentAppName!,
+              isOnline: true,
+              lastSeenAt: new Date().toISOString(),
             }
           }));
           partnerActivityExpiry = setTimeout(() => {
@@ -750,22 +933,52 @@ export const useAppStore = create<AppState>((set, get) => ({
           loc.userId &&
           loc.userId !== state.authUserId &&
           typeof loc.latitude === 'number' &&
-          typeof loc.longitude === 'number'
+          typeof loc.longitude === 'number' &&
+          loc.recordedAt
         ) {
-          const matchedPlace = state.savedPlaces.find(
-            (pl) =>
-              haversineDistanceMeters(pl.coordinates, {
-                latitude: loc.latitude!,
-                longitude: loc.longitude!,
-              }) <= pl.radiusMeters,
+          const coords = { latitude: loc.latitude, longitude: loc.longitude };
+          const recMs = Date.parse(loc.recordedAt);
+          if (!isValidCoordinates(coords) || !Number.isFinite(recMs)) return;
+          const prevLocMs = Date.parse(state.partner.location.timestamp || '') || 0;
+          if (recMs < prevLocMs && hasUsableLocation(state.partner.location)) return;
+          const normalizedRecAt = new Date(recMs).toISOString();
+          const accuracy = typeof loc.accuracyMeters === 'number' && Number.isFinite(loc.accuracyMeters) && loc.accuracyMeters >= 0
+            ? loc.accuracyMeters
+            : state.partner.location.accuracyMeters;
+          const confidence: LocationSample['confidence'] =
+            loc.confidence === 'high' || loc.confidence === 'medium' || loc.confidence === 'low'
+              ? loc.confidence
+              : 'medium';
+          updatePartnerPresence({
+            userId: loc.userId,
+            latitude: coords.latitude,
+            longitude: coords.longitude,
+            accuracyMeters: accuracy,
+            confidence,
+            recordedAt: normalizedRecAt,
+          });
+          const nextOnline = (loc.networkType ?? state.partner.networkType) !== 'offline';
+          const nextPresentation = computeLocationPresentationState(
+            normalizedRecAt,
+            nextOnline,
+            accuracy,
           );
+          const isFixFresh = Date.now() - recMs <= MOVEMENT_FRESH_MS;
+          const matchedPlace = state.savedPlaces.find(
+            (pl) => haversineDistanceMeters(pl.coordinates, coords) <= pl.radiusMeters,
+          );
+          const rawMove = loc.movementStatus;
+          const nextMove: PartnerProfile['movementStatus'] = isFixFresh
+            ? rawMove || classifyMovementFromSpeed(loc.speedMps)
+            : 'unknown';
           set((s) => ({
             isPaired: true,
             partner: {
               ...s.partner,
-              isOnline: (loc.networkType ?? s.partner.networkType) !== 'offline',
+              isOnline: nextOnline,
               trackingStatus: 'sharing_active',
-              lastUpdatedAt: loc.lastSeenAt || loc.recordedAt || new Date().toISOString(),
+              lastSeenAt: loc.lastSeenAt || s.partner.lastSeenAt || normalizedRecAt,
+              lastUpdatedAt: normalizedRecAt,
               currentPlaceName: matchedPlace ? matchedPlace.name : null,
               batteryPercent: loc.batteryPercent ?? s.partner.batteryPercent,
               isCharging: loc.isCharging ?? s.partner.isCharging,
@@ -777,21 +990,16 @@ export const useAppStore = create<AppState>((set, get) => ({
               lastPhoneActivityAt: loc.lastPhoneActivityAt || s.partner.lastPhoneActivityAt,
               isLikelySleeping: loc.isLikelySleeping ?? s.partner.isLikelySleeping,
               sleepStartedAt: loc.sleepStartedAt !== undefined ? loc.sleepStartedAt : s.partner.sleepStartedAt,
-              movementStatus: loc.movementStatus ?? s.partner.movementStatus,
+              movementStatus: nextMove,
               location: {
                 ...s.partner.location,
                 id: loc.id || s.partner.location.id,
-                coordinates: { latitude: loc.latitude!, longitude: loc.longitude! },
-                accuracyMeters: loc.accuracyMeters ?? s.partner.location.accuracyMeters,
-                speedMps: loc.speedMps ?? s.partner.location.speedMps,
-                timestamp: loc.recordedAt || new Date().toISOString(),
-                presentationState: 'fresh',
-                confidence:
-                  loc.confidence === 'high' ||
-                    loc.confidence === 'medium' ||
-                    loc.confidence === 'low'
-                    ? loc.confidence
-                    : 'medium',
+                coordinates: coords,
+                accuracyMeters: accuracy,
+                speedMps: typeof loc.speedMps === 'number' && Number.isFinite(loc.speedMps) && loc.speedMps >= 0 ? loc.speedMps : null,
+                timestamp: normalizedRecAt,
+                presentationState: nextPresentation,
+                confidence,
               },
             },
           }));
@@ -835,6 +1043,7 @@ export const useAppStore = create<AppState>((set, get) => ({
           carrierName?: string;
           wifiSsid?: string;
           signalStrengthLevel?: number;
+          movementStatus?: PartnerProfile['movementStatus'];
           isPhoneActive?: boolean;
           lastPhoneActivityAt?: string;
           isLikelySleeping?: boolean;
@@ -845,24 +1054,40 @@ export const useAppStore = create<AppState>((set, get) => ({
         if (st.userId && st.userId !== state.authUserId && st.trackingStatus) {
           const prevStatus = get().partner.trackingStatus;
           const nextStatus = st.trackingStatus;
-          set((s) => ({
-            partner: {
-              ...s.partner,
-              trackingStatus: nextStatus,
-              isOnline: nextStatus !== 'device_offline' && (st.networkType ?? s.partner.networkType) !== 'offline',
-              lastUpdatedAt: st.lastSeenAt || s.partner.lastUpdatedAt,
-              batteryPercent: st.batteryPercent ?? s.partner.batteryPercent,
-              isCharging: st.isCharging ?? s.partner.isCharging,
-              networkType: st.networkType ?? s.partner.networkType,
-              carrierName: st.carrierName !== undefined ? st.carrierName : s.partner.carrierName,
-              wifiSsid: st.wifiSsid !== undefined ? st.wifiSsid : s.partner.wifiSsid,
-              signalStrengthLevel: st.signalStrengthLevel ?? s.partner.signalStrengthLevel,
-              isPhoneActive: st.isPhoneActive ?? s.partner.isPhoneActive,
-              lastPhoneActivityAt: st.lastPhoneActivityAt || s.partner.lastPhoneActivityAt,
-              isLikelySleeping: st.isLikelySleeping ?? s.partner.isLikelySleeping,
-              sleepStartedAt: st.sleepStartedAt !== undefined ? st.sleepStartedAt : s.partner.sleepStartedAt,
-            },
-          }));
+          set((s) => {
+            const nextOnline =
+              nextStatus !== 'device_offline' &&
+              (st.networkType ?? s.partner.networkType) !== 'offline';
+            const locMs = s.partner.location.timestamp
+              ? Date.parse(s.partner.location.timestamp)
+              : NaN;
+            const locFresh =
+              hasUsableLocation(s.partner.location) &&
+              Number.isFinite(locMs) &&
+              Date.now() - locMs <= MOVEMENT_FRESH_MS;
+            return {
+              partner: {
+                ...s.partner,
+                trackingStatus: nextStatus,
+                isOnline: nextOnline,
+                lastSeenAt: st.lastSeenAt || s.partner.lastSeenAt,
+                batteryPercent: st.batteryPercent ?? s.partner.batteryPercent,
+                isCharging: st.isCharging ?? s.partner.isCharging,
+                networkType: st.networkType ?? s.partner.networkType,
+                carrierName: st.carrierName !== undefined ? st.carrierName : s.partner.carrierName,
+                wifiSsid: st.wifiSsid !== undefined ? st.wifiSsid : s.partner.wifiSsid,
+                signalStrengthLevel: st.signalStrengthLevel ?? s.partner.signalStrengthLevel,
+                movementStatus:
+                  nextOnline && locFresh
+                    ? st.movementStatus || s.partner.movementStatus
+                    : 'unknown',
+                isPhoneActive: st.isPhoneActive ?? s.partner.isPhoneActive,
+                lastPhoneActivityAt: st.lastPhoneActivityAt || s.partner.lastPhoneActivityAt,
+                isLikelySleeping: st.isLikelySleeping ?? s.partner.isLikelySleeping,
+                sleepStartedAt: st.sleepStartedAt !== undefined ? st.sleepStartedAt : s.partner.sleepStartedAt,
+              },
+            };
+          });
           if (nextStatus !== prevStatus) {
             const pName = get().partner.name || (isFa ? 'همسفر' : 'Partner');
             let title = '';
@@ -969,6 +1194,9 @@ export const useAppStore = create<AppState>((set, get) => ({
             withinOnlineWindow &&
             p.networkType !== 'offline' &&
             partnerTrackingStatus !== 'device_offline';
+          const partnerLocMs = p.lastLocationAt ? Date.parse(p.lastLocationAt) : NaN;
+          const hasRecentLoc =
+            Number.isFinite(partnerLocMs) && Date.now() - partnerLocMs <= MOVEMENT_FRESH_MS;
           set((s) => ({
             isPaired: true,
             partner: {
@@ -983,16 +1211,20 @@ export const useAppStore = create<AppState>((set, get) => ({
               networkType: p.lastSeenAt ? p.networkType || s.partner.networkType : 'offline',
               carrierName: p.carrierName ?? s.partner.carrierName,
               wifiSsid: p.wifiSsid ?? s.partner.wifiSsid,
-              signalStrengthLevel: p.signalStrengthLevel ?? s.partner.signalStrengthLevel ?? 3,
+              signalStrengthLevel: p.signalStrengthLevel ?? s.partner.signalStrengthLevel,
               isPhoneActive: p.isPhoneActive ?? s.partner.isPhoneActive,
               lastPhoneActivityAt: p.lastPhoneActivityAt || s.partner.lastPhoneActivityAt,
               isLikelySleeping: p.isLikelySleeping ?? s.partner.isLikelySleeping,
               sleepStartedAt: p.sleepStartedAt ?? s.partner.sleepStartedAt,
               currentAppName: partnerIsOnline && s.viewingPartnerActivity ? (p.currentAppName ?? '') : '',
-              movementStatus: p.movementStatus || s.partner.movementStatus,
+              movementStatus:
+                partnerIsOnline && hasRecentLoc
+                  ? p.movementStatus || 'unknown'
+                  : 'unknown',
               isOnline: partnerIsOnline,
               trackingStatus: partnerTrackingStatus,
-              lastUpdatedAt: p.lastSeenAt || s.partner.lastUpdatedAt,
+              lastSeenAt: p.lastSeenAt || s.partner.lastSeenAt,
+              lastUpdatedAt: s.partner.location.timestamp || s.partner.lastUpdatedAt,
             },
           }));
         } else if (!pairing.isPaired && get().isPaired) {
@@ -1003,8 +1235,8 @@ export const useAppStore = create<AppState>((set, get) => ({
       // Ignore transient network errors
     }
 
-    // 1. Upload any unsynced self messages
-    const unsynced = state.partnerMessages.filter(
+    // 1. Upload any unsynced self messages (read latest state after awaits)
+    const unsynced = get().partnerMessages.filter(
       (m) => m.sender === 'self' && !m.synced,
     );
     for (const msg of unsynced) {
@@ -1075,20 +1307,25 @@ export const useAppStore = create<AppState>((set, get) => ({
           state.language,
         );
         if (reconstructed.length > 0) {
+          const gen = ++timelineEnrichGen;
           set({ timelineEntries: reconstructed });
           enrichTimelineStreetNames(reconstructed, get().savedPlaces, state.language)
             .then((enriched) => {
-              set({ timelineEntries: enriched });
+              if (gen === timelineEnrichGen && get().isAuthenticated && get().isPaired) {
+                set({ timelineEntries: enriched });
+              }
             })
             .catch(() => { });
         }
       }
-      const partnerLoc = partnerLocs[0];
+      const partnerLoc = partnerLocs
+        .filter((l) => isValidCoordinates({ latitude: l.latitude, longitude: l.longitude }) && Number.isFinite(Date.parse(l.recordedAt)))
+        .sort((a, b) => Date.parse(b.recordedAt) - Date.parse(a.recordedAt))[0];
       if (partnerLoc) {
         updatePartnerPresence(partnerLoc);
         const prevLocTs = Date.parse(get().partner.location.timestamp || '') || 0;
         const nextUpdated = Date.parse(partnerLoc.recordedAt) || 0;
-        if (nextUpdated > prevLocTs || get().partner.location.confidence === 'unavailable') {
+        if (nextUpdated > prevLocTs || !hasUsableLocation(get().partner.location)) {
           const prevPlace = get().partner.currentPlaceName;
           const coords = {
             latitude: partnerLoc.latitude,
@@ -1112,43 +1349,44 @@ export const useAppStore = create<AppState>((set, get) => ({
               ? prevPlace
               : null;
 
+          const normalizedRecAt = new Date(nextUpdated).toISOString();
           const locAgeMs = Date.now() - nextUpdated;
-          set((s) => ({
-            isPaired: true,
-            partner: {
-              ...s.partner,
-              isOnline: s.partner.isOnline || (locAgeMs < 600_000 && s.partner.networkType !== 'offline'),
-              trackingStatus: s.partner.trackingStatus === 'location_unavailable' ? 'sharing_active' : s.partner.trackingStatus,
-              lastUpdatedAt: s.partner.lastUpdatedAt && Date.parse(s.partner.lastUpdatedAt) > nextUpdated
-                ? s.partner.lastUpdatedAt
-                : partnerLoc.recordedAt,
-              currentPlaceName: nextPlaceName,
-              location: {
-                ...s.partner.location,
-                id: partnerLoc.id,
-                coordinates: {
-                  latitude: partnerLoc.latitude,
-                  longitude: partnerLoc.longitude,
+          set((s) => {
+            const nextOnline = s.partner.isOnline || (locAgeMs < 600_000 && s.partner.networkType !== 'offline');
+            return {
+              isPaired: true,
+              partner: {
+                ...s.partner,
+                isOnline: nextOnline,
+                trackingStatus: s.partner.trackingStatus === 'location_unavailable' ? 'sharing_active' : s.partner.trackingStatus,
+                lastUpdatedAt: normalizedRecAt,
+                currentPlaceName: nextPlaceName,
+                movementStatus:
+                  nextOnline && locAgeMs <= MOVEMENT_FRESH_MS
+                    ? s.partner.movementStatus
+                    : 'unknown',
+                location: {
+                  ...s.partner.location,
+                  id: partnerLoc.id,
+                  coordinates: coords,
+                  accuracyMeters: partnerLoc.accuracyMeters,
+                  speedMps: partnerLoc.speedMps,
+                  timestamp: normalizedRecAt,
+                  presentationState: computeLocationPresentationState(
+                    normalizedRecAt,
+                    nextOnline,
+                    partnerLoc.accuracyMeters,
+                  ),
+                  confidence:
+                    partnerLoc.confidence === 'high' ||
+                      partnerLoc.confidence === 'medium' ||
+                      partnerLoc.confidence === 'low'
+                      ? partnerLoc.confidence
+                      : 'medium',
                 },
-                accuracyMeters: partnerLoc.accuracyMeters,
-                speedMps: partnerLoc.speedMps,
-                timestamp: partnerLoc.recordedAt,
-                presentationState: !s.partner.isOnline
-                  ? 'last_known'
-                  : locAgeMs < 180_000
-                    ? 'fresh'
-                    : locAgeMs < 900_000
-                      ? 'last_known'
-                      : 'stale',
-                confidence:
-                  partnerLoc.confidence === 'high' ||
-                    partnerLoc.confidence === 'medium' ||
-                    partnerLoc.confidence === 'low'
-                    ? partnerLoc.confidence
-                    : 'medium',
               },
-            },
-          }));
+            };
+          });
 
           pushPersistentPartnerBanner(get());
         }
@@ -1157,27 +1395,104 @@ export const useAppStore = create<AppState>((set, get) => ({
       // Ignore transient network errors
     }
 
-    // 4. Fetch real sleep sessions for self & partner
+    // 4. Drain offline location queue (only delete after confirmed HTTP success)
+    try {
+      const db = (await getDatabase()) as unknown as SqliteExecutor;
+      const queued = await listPendingLocationQueue(db, 25);
+      if (queued.length > 0 && get().isPaired) {
+        const samplesToSend: {
+          id: string;
+          latitude: number;
+          longitude: number;
+          accuracyMeters: number;
+          speedMps: number | null;
+          confidence: string;
+          recordedAt: string;
+        }[] = [];
+        const queuedIds: string[] = [];
+        for (const row of queued) {
+          try {
+            const sample = JSON.parse(row.payload_json) as LocationSample;
+            if (isValidCoordinates(sample.coordinates) && sample.timestamp && Number.isFinite(Date.parse(sample.timestamp))) {
+              samplesToSend.push({
+                id: sample.id,
+                latitude: sample.coordinates.latitude,
+                longitude: sample.coordinates.longitude,
+                accuracyMeters: sample.accuracyMeters,
+                speedMps: sample.speedMps,
+                confidence: sample.confidence,
+                recordedAt: sample.timestamp,
+              });
+              queuedIds.push(row.id);
+            } else {
+              await deleteQueuedLocations(db, [row.id]);
+            }
+          } catch {
+            await deleteQueuedLocations(db, [row.id]);
+          }
+        }
+        if (samplesToSend.length > 0) {
+          const env = get().trackingEnv;
+          const ok = await apiSyncLocations(baseUrl, token, {
+            batteryPercent: env?.batteryPercent ?? 0,
+            isCharging: env?.isCharging ?? false,
+            networkType: env?.networkType ?? 'offline',
+            movementStatus: 'unknown',
+            samples: samplesToSend,
+          }).catch(() => false);
+          if (ok) {
+            await deleteQueuedLocations(db, queuedIds);
+          }
+        }
+      }
+    } catch {
+      // Ignore if SQLite unavailable in unit tests
+    }
+
+    // 5. Fetch real sleep sessions for self & partner
     try {
       const sessions = await apiListSleep(baseUrl, token);
       set({ sleepSessions: sessions });
     } catch {
       // Ignore transient network errors
     }
+
+    // 6. Sync background-posted native notifications into SQLite alerts
+    try {
+      const nativeAlerts = await consumePendingNativeAlerts();
+      if (nativeAlerts.length > 0) {
+        const db = (await getDatabase()) as unknown as SqliteExecutor;
+        const existingIds = new Set(get().alerts.map((a) => a.id));
+        const mapped: PairAlert[] = [];
+        for (const na of nativeAlerts) {
+          if (!na.id || existingIds.has(na.id)) continue;
+          const cat: PairAlert['category'] =
+            na.category === 'battery' ? 'battery' : na.category === 'geofence' ? 'geofence' : 'status';
+          const alert: PairAlert = {
+            id: na.id,
+            category: cat,
+            title: na.title,
+            description: na.description,
+            timestamp: na.timestamp || new Date().toISOString(),
+            isRead: false,
+            severity: cat === 'battery' ? 'warning' : 'info',
+          };
+          await upsertNotification(db, alert);
+          mapped.push(alert);
+        }
+        if (mapped.length > 0) {
+          set((s) => ({ alerts: [...mapped, ...s.alerts] }));
+        }
+      }
+    } catch {
+      // Ignore if native module or SQLite unavailable
+    }
   },
   checkForUpdates: async () => {
     const baseUrl = get().serverBaseUrl;
+    if (!baseUrl) return;
     const otaStatus = await getNativeOtaStatus().catch(() => null);
     const current = (otaStatus?.activeVersion && otaStatus.activeVersion.trim()) || get().updateInfo.currentVersion;
-    const compareSemVer = (a: string, b: string) => {
-      const pa = a.split('.').map((n) => parseInt(n, 10) || 0);
-      const pb = b.split('.').map((n) => parseInt(n, 10) || 0);
-      for (let i = 0; i < Math.max(pa.length, pb.length); i++) {
-        const diff = (pa[i] ?? 0) - (pb[i] ?? 0);
-        if (diff !== 0) return diff;
-      }
-      return 0;
-    };
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), 8000);
     try {
@@ -1188,25 +1503,40 @@ export const useAppStore = create<AppState>((set, get) => ({
         isForced: boolean;
         releaseNotes: string;
         downloadUrl: string;
+        sha256?: string;
+        sizeBytes?: number;
+        notifyUsers?: boolean;
+        publishedAt?: string;
       };
       const isNewer = compareSemVer(data.latestVersion, current) > 0;
       set({
         updateInfo: {
           currentVersion: current,
           latestVersion: isNewer ? data.latestVersion : current,
-          isForced: isNewer && data.isForced,
+          isForced: isNewer && Boolean(data.isForced),
           updateAvailable: isNewer,
-          releaseNotes: data.releaseNotes,
-          downloadUrl: data.downloadUrl,
+          releaseNotes: data.releaseNotes ?? '',
+          downloadUrl: data.downloadUrl ?? '',
+          sha256: data.sha256 ?? '',
+          sizeBytes: data.sizeBytes ?? 0,
+          notifyUsers: data.notifyUsers ?? true,
+          publishedAt: data.publishedAt ?? '',
           checkedAt: new Date().toISOString(),
         },
       });
+      if (isNewer && data.notifyUsers !== false) {
+        showNativeUpdateNotification(
+          data.latestVersion,
+          data.releaseNotes ?? '',
+          Boolean(data.isForced),
+        ).catch(() => { });
+      }
     } catch {
       set((s) => ({
         updateInfo: {
           ...s.updateInfo,
           checkedAt: new Date().toISOString(),
-          releaseNotes: 'Unable to reach update server. Check connection.',
+          releaseNotes: s.updateInfo.releaseNotes || 'Unable to reach update server. Check connection.',
         },
       }));
     } finally {
@@ -1227,23 +1557,24 @@ export const useAppStore = create<AppState>((set, get) => ({
 
   sampleNativeLocation: async () => {
     const initial = get();
+    const needsInitialFix = !hasUsableLocation(initial.selfLocation);
     const outcome = await trackingEngine.sampleOnce(
       initial.trackingProfile,
       (initial.selfLocation.speedMps ?? 0) > 0.6,
       false,
+      needsInitialFix,
     );
     set((s) => ({
-      selfLocation: outcome.sample ?? s.selfLocation,
+      selfLocation: outcome.sample && !outcome.isOutlier ? outcome.sample : s.selfLocation,
       selfTrackingStatus: outcome.sample ? 'sharing_active' : outcome.availabilityStatus,
       diagnostics: outcome.diagnostics,
     }));
     // Re-read latest store state after async GPS acquisition so we get freshly hydrated/refreshed auth tokens
     const fresh = get();
-    if (outcome.sample && fresh.isAuthenticated && fresh.authAccessToken) {
+    if (outcome.sample && !outcome.isOutlier && fresh.isAuthenticated && fresh.authAccessToken) {
       const env = outcome.environment;
-      const spd = outcome.sample.speedMps ?? 0;
-      const movementStatus =
-        spd > 4.5 ? 'driving' : spd > 2.4 ? 'running' : spd > 0.6 ? 'walking' : 'stationary';
+      const spd = outcome.sample.speedMps;
+      const movementStatus = classifyMovementFromSpeed(spd);
       const payload = {
         batteryPercent: env.batteryPercent,
         isCharging: env.isCharging,
@@ -1326,7 +1657,6 @@ export const useAppStore = create<AppState>((set, get) => ({
             authAccessToken: parsed.accessToken,
             authRefreshToken: parsed.refreshToken ?? null,
             authEmail: parsed.email ?? null,
-            authChecked: true,
           });
         }
       }
@@ -1336,22 +1666,53 @@ export const useAppStore = create<AppState>((set, get) => ({
     try {
       const db = (await getDatabase()) as unknown as SqliteExecutor;
       await seedInitialDataIfEmpty(db);
-      const todayKey = new Date().toISOString().slice(0, 10);
-      const [places, packages, alerts, prefs, timeline, msgs] = await Promise.all([
+      const todayKey = formatLocalDateKey();
+      const [places, packages, alerts, prefs, timeline, msgs, lastReadMsgId, nativeAlerts] = await Promise.all([
         listPlaces(db),
         listMapPackages(db),
         listNotifications(db),
         loadPreferences(db),
         listTimelineForDate(db, todayKey),
         listPartnerMessages(db),
+        SecureStore.getItemAsync('beside_last_read_message_id').catch(() => null),
+        consumePendingNativeAlerts().catch(() => []),
       ]);
+      const mergedAlerts = [...alerts];
+      const existingAlertIds = new Set(alerts.map((a) => a.id));
+      for (const na of nativeAlerts) {
+        if (!na.id || existingAlertIds.has(na.id)) continue;
+        const cat: PairAlert['category'] =
+          na.category === 'battery' ? 'battery' : na.category === 'geofence' ? 'geofence' : 'status';
+        const alert: PairAlert = {
+          id: na.id,
+          category: cat,
+          title: na.title,
+          description: na.description,
+          timestamp: na.timestamp || new Date().toISOString(),
+          isRead: false,
+          severity: cat === 'battery' ? 'warning' : 'info',
+        };
+        await upsertNotification(db, alert);
+        mergedAlerts.unshift(alert);
+        existingAlertIds.add(alert.id);
+      }
+      let unreadCount = 0;
+      if (lastReadMsgId) {
+        const idx = msgs.findIndex((m) => m.id === lastReadMsgId);
+        if (idx >= 0) {
+          unreadCount = msgs.slice(idx + 1).filter((m) => m.sender === 'partner').length;
+        } else {
+          unreadCount = msgs.filter((m) => m.sender === 'partner').length;
+        }
+      }
       await pruneExpiredLocationPoints(db, prefs.historyRetention);
       set({
         savedPlaces: places,
         offlinePackages: packages,
-        alerts,
+        alerts: mergedAlerts,
         timelineEntries: timeline,
         partnerMessages: msgs,
+        unreadChatCount: unreadCount,
         trackingProfile: prefs.trackingProfile,
         historyRetention: prefs.historyRetention,
         dbReady: true,
@@ -1446,6 +1807,7 @@ export const useAppStore = create<AppState>((set, get) => ({
     const updated = get().savedPlaces.find((p) => p.id === id);
     if (updated) {
       syncNativeGeofences(get().savedPlaces).catch(() => { });
+      syncNativeBackgroundConfig(get());
       getDatabase()
         .then((db) => upsertPlace(db as unknown as SqliteExecutor, updated))
         .catch(() => { });
@@ -1503,6 +1865,7 @@ export const useAppStore = create<AppState>((set, get) => ({
     set((s) => {
       const next = [...s.savedPlaces, newPlace];
       syncNativeGeofences(next).catch(() => { });
+      setTimeout(() => syncNativeBackgroundConfig(get()), 0);
       return {
         savedPlaces: next,
         placeSuggestions: s.placeSuggestions.filter(

@@ -41,4 +41,3 @@ yarn-error.*
 # iOS is generated locally. Android contains the customized native project.
 /ios
 /.ota-dist/
-/AGENTS.md

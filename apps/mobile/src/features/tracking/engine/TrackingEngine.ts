@@ -19,6 +19,7 @@ import {
 
 export interface TrackingSampleOutcome {
   sample: LocationSample | null;
+  isOutlier?: boolean;
   availabilityStatus: TrackingAvailabilityStatus;
   environment: NativeTrackingEnvironment;
   diagnostics: TrackingDiagnosticsSnapshot;
@@ -96,6 +97,7 @@ export class TrackingEngine {
     profile: TrackingProfile,
     isMoving: boolean,
     nearGeofence = false,
+    force = false,
   ): Promise<TrackingSampleOutcome> {
     const env = await this.getEnvironment();
     const availabilityStatus = resolveTrackingAvailabilityStatus(env);
@@ -124,6 +126,16 @@ export class TrackingEngine {
       availabilityStatus === 'location_services_disabled'
     ) {
       this.diagnostics.backgroundInterruptions += 1;
+      return {
+        sample: null,
+        availabilityStatus,
+        environment: env,
+        diagnostics: this.getDiagnostics(),
+        reducedQualityNotice: policy.reducedQualityNotice,
+      };
+    }
+
+    if (!isMoving && !force) {
       return {
         sample: null,
         availabilityStatus,
@@ -222,6 +234,7 @@ export class TrackingEngine {
 
     return {
       sample,
+      isOutlier: isRejected,
       availabilityStatus,
       environment: env,
       diagnostics: this.getDiagnostics(),

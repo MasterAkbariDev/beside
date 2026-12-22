@@ -51,7 +51,9 @@ import { useAppStore } from '../../stores/useAppStore';
 import { createGeoJsonCircle, formatDistance, formatRelativeTime } from '../../utils/format';
 import {
   formatPresentationLabel,
+  hasUsableLocation,
   haversineDistanceMeters,
+  MOVEMENT_FRESH_MS,
 } from '../location-intelligence/quality';
 import { useThemedMapStyle } from './themedMapStyle';
 import { openInAppStreetView } from '../tracking/providers/nativeBridge';
@@ -127,57 +129,67 @@ export function PairMapView() {
 
   const styleUrl = useThemedMapStyle(theme.mode, is3DMode);
 
-  const fitBothUsers = useCallback(() => {
-    const lats = [
-      selfLocation.coordinates.latitude,
-      partner.location.coordinates.latitude,
-    ];
-    const lons = [
-      selfLocation.coordinates.longitude,
-      partner.location.coordinates.longitude,
-    ];
-    cameraRef.current?.fitBounds(
-      [
-        Math.min(...lons) - 0.015,
-        Math.min(...lats) - 0.015,
-        Math.max(...lons) + 0.015,
-        Math.max(...lats) + 0.015,
-      ],
-      {
-        padding: { top: 90, right: 48, bottom: 230, left: 48 },
-        duration: 380,
-      },
-    );
-    setZoomLevel(12.6);
-    setIsDefaultOverview(true);
-  }, [selfLocation.coordinates, partner.location.coordinates]);
+  const hasSelfLocation = hasUsableLocation(selfLocation);
+  const hasPartnerLocation = isPaired && hasUsableLocation(partner.location);
 
-  const didAutoFitRealFix = useRef(false);
-  useEffect(() => {
-    const hasSelf = selfLocation.confidence !== 'unavailable';
-    const hasPartner = isPaired && partner.location.confidence !== 'unavailable';
-    if (!didAutoFitRealFix.current && !mapLoading && (hasSelf || hasPartner)) {
-      didAutoFitRealFix.current = true;
-      if (hasSelf && hasPartner) {
-        fitBothUsers();
-      } else {
-        const coords = hasPartner ? partner.location.coordinates : selfLocation.coordinates;
-        cameraRef.current?.easeTo({
-          center: [coords.longitude, coords.latitude],
-          zoom: 14.5,
+  const fitBothUsers = useCallback(() => {
+    if (hasSelfLocation && hasPartnerLocation) {
+      const lats = [
+        selfLocation.coordinates.latitude,
+        partner.location.coordinates.latitude,
+      ];
+      const lons = [
+        selfLocation.coordinates.longitude,
+        partner.location.coordinates.longitude,
+      ];
+      cameraRef.current?.fitBounds(
+        [
+          Math.min(...lons) - 0.015,
+          Math.min(...lats) - 0.015,
+          Math.max(...lons) + 0.015,
+          Math.max(...lats) + 0.015,
+        ],
+        {
+          padding: { top: 90, right: 48, bottom: 230, left: 48 },
           duration: 380,
-        });
-      }
+        },
+      );
+      setZoomLevel(12.6);
+      setIsDefaultOverview(true);
+      return;
     }
+    const target = hasPartnerLocation
+      ? partner.location.coordinates
+      : hasSelfLocation
+        ? selfLocation.coordinates
+        : null;
+    if (!target) return;
+    cameraRef.current?.easeTo({
+      center: [target.longitude, target.latitude],
+      zoom: 14.5,
+      duration: 380,
+    });
+    setZoomLevel(14.5);
+    setIsDefaultOverview(true);
   }, [
-    mapLoading,
-    isPaired,
-    selfLocation.confidence,
+    hasSelfLocation,
+    hasPartnerLocation,
     selfLocation.coordinates,
-    partner.location.confidence,
     partner.location.coordinates,
-    fitBothUsers,
   ]);
+
+  const didFitSelf = useRef(false);
+  const didFitPartner = useRef(false);
+  useEffect(() => {
+    if (mapLoading) return;
+    const newlySelf = hasSelfLocation && !didFitSelf.current;
+    const newlyPartner = hasPartnerLocation && !didFitPartner.current;
+    if (newlySelf || newlyPartner) {
+      if (hasSelfLocation) didFitSelf.current = true;
+      if (hasPartnerLocation) didFitPartner.current = true;
+      fitBothUsers();
+    }
+  }, [mapLoading, hasSelfLocation, hasPartnerLocation, fitBothUsers]);
 
   // Android Hardware Back Button: zoom out to default overview first, then allow exit
   useFocusEffect(
@@ -195,20 +207,24 @@ export function PairMapView() {
 
   const selfAccuracyCircle = useMemo(
     () =>
-      createGeoJsonCircle(
-        selfLocation.coordinates,
-        Math.max(selfLocation.accuracyMeters, 15),
-      ),
-    [selfLocation.coordinates, selfLocation.accuracyMeters],
+      hasSelfLocation
+        ? createGeoJsonCircle(
+            selfLocation.coordinates,
+            Math.max(selfLocation.accuracyMeters, 15),
+          )
+        : null,
+    [hasSelfLocation, selfLocation.coordinates, selfLocation.accuracyMeters],
   );
 
   const partnerAccuracyCircle = useMemo(
     () =>
-      createGeoJsonCircle(
-        partner.location.coordinates,
-        Math.max(partner.location.accuracyMeters, 20),
-      ),
-    [partner.location.coordinates, partner.location.accuracyMeters],
+      hasPartnerLocation
+        ? createGeoJsonCircle(
+            partner.location.coordinates,
+            Math.max(partner.location.accuracyMeters, 20),
+          )
+        : null,
+    [hasPartnerLocation, partner.location.coordinates, partner.location.accuracyMeters],
   );
 
   const geofenceCollection = useMemo(
@@ -225,13 +241,15 @@ export function PairMapView() {
     if (!isPaired) {
       return language === 'fa' ? 'در انتظار اتصال همسفر' : 'Not paired yet';
     }
-    if (
-      partner.location.confidence === 'unavailable' ||
-      !partner.lastUpdatedAt
-    ) {
+    if (!hasPartnerLocation) {
       return language === 'fa'
         ? 'در انتظار موقعیت همسفر'
         : 'Waiting for partner location';
+    }
+    if (!hasSelfLocation) {
+      return language === 'fa'
+        ? 'در انتظار موقعیت شما'
+        : 'Waiting for your location';
     }
     const meters = haversineDistanceMeters(
       selfLocation.coordinates,
@@ -242,10 +260,10 @@ export function PairMapView() {
   }, [
     isPaired,
     language,
+    hasSelfLocation,
+    hasPartnerLocation,
     selfLocation.coordinates,
     partner.location.coordinates,
-    partner.location.confidence,
-    partner.lastUpdatedAt,
     t,
   ]);
 
@@ -255,6 +273,8 @@ export function PairMapView() {
   };
 
   const focusOnPerson = (target: 'self' | 'partner') => {
+    if (target === 'partner' && !hasPartnerLocation) return;
+    if (target === 'self' && !hasSelfLocation) return;
     setFocusTarget(target);
     const coords =
       target === 'self'
@@ -303,7 +323,15 @@ export function PairMapView() {
     partner.trackingStatus === 'permission_revoked' ||
     partner.trackingStatus === 'location_services_disabled';
 
-  const signalLevel = partner.signalStrengthLevel ?? 3;
+  const signalLevel = partner.signalStrengthLevel ?? 0;
+  const partnerLocMs = partner.location.timestamp ? Date.parse(partner.location.timestamp) : NaN;
+  const partnerMovementForIcon =
+    hasPartnerLocation &&
+    partner.isOnline &&
+    Number.isFinite(partnerLocMs) &&
+    Date.now() - partnerLocMs <= MOVEMENT_FRESH_MS
+      ? partner.movementStatus
+      : 'unknown';
   const PartnerNetIcon = isPermRestricted
     ? PermissionRevokedIcon
     : !partner.isOnline || partner.networkType === 'offline'
@@ -331,7 +359,7 @@ export function PairMapView() {
         onDidFinishLoadingMap={() => {
           setMapLoading(false);
           setMapError(null);
-          if (!didInitialFit.current) {
+          if (!didInitialFit.current && (hasSelfLocation || hasPartnerLocation)) {
             didInitialFit.current = true;
             fitBothUsers();
           }
@@ -345,17 +373,37 @@ export function PairMapView() {
       >
         <Camera
           ref={cameraRef}
-          initialViewState={{
-            center: [
-              (selfLocation.coordinates.longitude +
-                partner.location.coordinates.longitude) /
-                2,
-              (selfLocation.coordinates.latitude +
-                partner.location.coordinates.latitude) /
-                2,
-            ],
-            zoom: 12.6,
-          }}
+          initialViewState={
+            hasSelfLocation && hasPartnerLocation
+              ? {
+                  center: [
+                    (selfLocation.coordinates.longitude +
+                      partner.location.coordinates.longitude) /
+                      2,
+                    (selfLocation.coordinates.latitude +
+                      partner.location.coordinates.latitude) /
+                      2,
+                  ],
+                  zoom: 12.6,
+                }
+              : hasPartnerLocation
+                ? {
+                    center: [
+                      partner.location.coordinates.longitude,
+                      partner.location.coordinates.latitude,
+                    ],
+                    zoom: 13.5,
+                  }
+                : hasSelfLocation
+                  ? {
+                      center: [
+                        selfLocation.coordinates.longitude,
+                        selfLocation.coordinates.latitude,
+                      ],
+                      zoom: 13.5,
+                    }
+                  : { center: [0, 20], zoom: 1.5 }
+          }
         />
 
         <GeoJSONSource id="saved-geofences" data={geofenceCollection}>
@@ -379,18 +427,20 @@ export function PairMapView() {
           />
         </GeoJSONSource>
 
-        <GeoJSONSource id="self-accuracy" data={selfAccuracyCircle}>
-          <Layer
-            id="self-accuracy-fill"
-            type="fill"
-            paint={{
-              'fill-color': theme.colors.secondaryAccent,
-              'fill-opacity': 0.16,
-            }}
-          />
-        </GeoJSONSource>
+        {selfAccuracyCircle ? (
+          <GeoJSONSource id="self-accuracy" data={selfAccuracyCircle}>
+            <Layer
+              id="self-accuracy-fill"
+              type="fill"
+              paint={{
+                'fill-color': theme.colors.secondaryAccent,
+                'fill-opacity': 0.16,
+              }}
+            />
+          </GeoJSONSource>
+        ) : null}
 
-        {isPaired && presentation !== 'unavailable' ? (
+        {partnerAccuracyCircle ? (
           <GeoJSONSource id="partner-accuracy" data={partnerAccuracyCircle}>
             <Layer
               id="partner-accuracy-fill"
@@ -482,7 +532,7 @@ export function PairMapView() {
         ) : null}
 
         {/* Current User Avatar + Bottom Status Pill (tap to zoom) */}
-        {selfLocation.confidence !== 'unavailable' ? <Marker
+        {hasSelfLocation ? <Marker
           id="self-marker"
           anchor="center"
           style={{ zIndex: 10 }}
@@ -513,7 +563,7 @@ export function PairMapView() {
         </Marker> : null}
 
         {/* Partner Avatar + Movement Particles + Bottom Status Pill (tap to zoom) */}
-        {isPaired && presentation !== 'unavailable' ? (
+        {hasPartnerLocation ? (
           <Marker
             id="partner-marker"
             anchor="center"
@@ -544,7 +594,7 @@ export function PairMapView() {
                   },
                 ]}
               >
-                <StatusIllustration status={partner.movementStatus} size={14} />
+                <StatusIllustration status={partnerMovementForIcon} size={14} />
                 <PartnerNetIcon
                   level={signalLevel}
                   size={12}
@@ -977,9 +1027,14 @@ export function PairMapView() {
               const next = !is3DMode;
               setIs3DMode(next);
               const targetCoords =
-                focusTarget === 'partner' && isPaired && partner.location.confidence !== 'unavailable'
+                focusTarget === 'partner' && hasPartnerLocation
                   ? partner.location.coordinates
-                  : selfLocation.coordinates;
+                  : hasSelfLocation
+                    ? selfLocation.coordinates
+                    : hasPartnerLocation
+                      ? partner.location.coordinates
+                      : null;
+              if (!targetCoords) return;
               cameraRef.current?.easeTo({
                 center: [targetCoords.longitude, targetCoords.latitude],
                 pitch: next ? 54 : 0,
@@ -1006,10 +1061,12 @@ export function PairMapView() {
               <SnappyPressable
                 style={styles.controlBtn}
                 onPress={() => {
-                  const target =
-                    isPaired && partner.location.confidence !== 'unavailable'
-                      ? partner.location.coordinates
-                      : selfLocation.coordinates;
+                  const target = hasPartnerLocation
+                    ? partner.location.coordinates
+                    : hasSelfLocation
+                      ? selfLocation.coordinates
+                      : null;
+                  if (!target) return;
                   openInAppStreetView(target.latitude, target.longitude).catch(() => {});
                 }}
                 accessibilityLabel="Open in-app Street View"

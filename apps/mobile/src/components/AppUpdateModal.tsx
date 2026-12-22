@@ -1,7 +1,9 @@
 import React from 'react';
-import { Linking, Modal, StyleSheet, Text, View } from 'react-native';
+import { Modal, StyleSheet, Text, View } from 'react-native';
+import { useRouter } from 'expo-router';
 import { Download, Sparkles } from 'lucide-react-native';
 import { useTheme } from '../theme/ThemeProvider';
+import { formatBytes } from '../utils/semver';
 import { SnappyPressable } from './SnappyPressable';
 
 interface AppUpdateModalProps {
@@ -10,6 +12,7 @@ interface AppUpdateModalProps {
   currentVersion: string;
   releaseNotes: string;
   downloadUrl: string;
+  sizeBytes?: number;
   isForced: boolean;
   onDismiss: () => void;
 }
@@ -19,11 +22,12 @@ export function AppUpdateModal({
   latestVersion,
   currentVersion,
   releaseNotes,
-  downloadUrl,
+  sizeBytes,
   isForced,
   onDismiss,
 }: AppUpdateModalProps) {
   const { theme } = useTheme();
+  const router = useRouter();
 
   return (
     <Modal
@@ -55,7 +59,7 @@ export function AppUpdateModal({
           </View>
 
           <Text style={[styles.title, { color: theme.colors.primaryText }]}>
-            New Version Available
+            {isForced ? 'Required Update Ready' : 'New Version Available'}
           </Text>
 
           <View
@@ -73,6 +77,11 @@ export function AppUpdateModal({
             <Text style={{ color: theme.colors.primaryAccent, fontSize: 12, fontWeight: '700' }}>
               v{latestVersion}
             </Text>
+            {sizeBytes && sizeBytes > 0 ? (
+              <Text style={{ color: theme.colors.secondaryText, fontSize: 11, fontWeight: '600' }}>
+                {' '}• {formatBytes(sizeBytes)}
+              </Text>
+            ) : null}
           </View>
 
           <Text style={[styles.notes, { color: theme.colors.secondaryText }]}>
@@ -100,15 +109,13 @@ export function AppUpdateModal({
 
             <SnappyPressable
               onPress={() => {
-                if (downloadUrl) {
-                  Linking.openURL(downloadUrl).catch(() => {});
-                }
-                if (!isForced) onDismiss();
+                onDismiss();
+                router.push('/updates?autostart=1');
               }}
               style={[
                 styles.btn,
                 {
-                  flex: 1.3,
+                  flex: 1.35,
                   backgroundColor: theme.colors.primaryAccent,
                   borderColor: theme.colors.primaryAccent,
                 },

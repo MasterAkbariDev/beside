@@ -33,6 +33,25 @@ describe('Phase 3 Native Tracking Engine', () => {
     expect(acquireLocation).not.toHaveBeenCalled();
   });
 
+  it('acquires an initial fix while stationary when forced', async () => {
+    const acquireLocation = vi.fn(async () => ({
+      latitude: 35.72,
+      longitude: 51.33,
+      accuracyMeters: 10,
+      speedMps: 0,
+      headingDeg: 0,
+      provider: 'fused' as const,
+      timestampMs: Date.now() - 1000,
+      isMock: false,
+      acquisitionTimeMs: 120,
+    }));
+    const engine = new TrackingEngine({ getEnvironment: async () => HEALTHY_ENV, acquireLocation });
+    const result = await engine.sampleOnce('balanced', false, false, true);
+    expect(acquireLocation).toHaveBeenCalledTimes(1);
+    expect(result.sample).not.toBeNull();
+    expect(result.isOutlier).toBe(false);
+  });
+
   it('maps OS environment flags to honest TrackingAvailabilityStatus', () => {
     expect(resolveTrackingAvailabilityStatus(HEALTHY_ENV)).toBe('sharing_active');
     expect(

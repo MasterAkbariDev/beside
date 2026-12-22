@@ -39,7 +39,10 @@ import {
 import {
   formatConfidenceLabel,
   formatPresentationLabel,
+  hasUsableLocation,
+  MOVEMENT_FRESH_MS,
 } from '../location-intelligence/quality';
+import { useNow } from '../../hooks/useNow';
 import { formatMovementWithSpeed } from '../device-status/sleepReport';
 import { estimatePartnerContext } from '../device-status/deviceStatusEngine';
 import {
@@ -94,7 +97,8 @@ export function PartnerInfoSheet() {
   const trackingEnv = useAppStore((s) => s.trackingEnv);
   const language = useAppStore((s) => s.language);
   const isRtl = language === 'fa';
-  const signalLevel = partner.signalStrengthLevel ?? 3;
+  const nowMs = useNow(1000);
+  const signalLevel = partner.signalStrengthLevel ?? 0;
   const simulatePartnerQuality = useAppStore((s) => s.simulatePartnerQuality);
 
   const [snap, setSnap] = useState<SheetSnap>('collapsed');
@@ -156,14 +160,25 @@ export function PartnerInfoSheet() {
     height: sheetHeight.value,
   }));
 
+  const hasPartnerLoc = hasUsableLocation(partner.location);
+  const locTimestamp = hasPartnerLoc ? partner.location.timestamp : '';
+  const locTsMs = locTimestamp ? Date.parse(locTimestamp) : NaN;
+  const hasFreshMovement =
+    hasPartnerLoc &&
+    partner.isOnline &&
+    Number.isFinite(locTsMs) &&
+    nowMs - locTsMs <= MOVEMENT_FRESH_MS;
+  const displayedMovementStatus: PartnerProfile['movementStatus'] = hasFreshMovement
+    ? partner.movementStatus
+    : 'unknown';
   const trackingMeta = formatTrackingStatus(partner.trackingStatus);
   const movementLabel = formatMovementWithSpeed(
-    partner.movementStatus,
-    partner.location.speedMps,
+    displayedMovementStatus,
+    hasFreshMovement ? partner.location.speedMps : null,
   );
   const contextEstimate = estimatePartnerContext(
     partner,
-    new Date().getHours(),
+    new Date(nowMs).getHours(),
     undefined,
     language,
   );
@@ -253,7 +268,7 @@ export function PartnerInfoSheet() {
 
                 <View style={styles.movementLine}>
                   <StatusIllustration
-                    status={partner.movementStatus}
+                    status={displayedMovementStatus}
                     size={18}
                   />
                   <Text
@@ -266,9 +281,9 @@ export function PartnerInfoSheet() {
                     ]}
                     numberOfLines={1}
                   >
-                    {partner.currentPlaceName
-                      ? `${partner.currentPlaceName} • ${formatCompactTime(partner.lastUpdatedAt, Date.now(), language)}`
-                      : `${translateMovementStatus(partner.movementStatus, language)} • ${formatCompactTime(partner.lastUpdatedAt, Date.now(), language)}`}
+                    {partner.currentPlaceName && hasPartnerLoc
+                      ? `${partner.currentPlaceName} • ${formatCompactTime(locTimestamp, nowMs, language)}`
+                      : `${translateMovementStatus(displayedMovementStatus, language)} • ${formatCompactTime(locTimestamp, nowMs, language)}`}
                   </Text>
                 </View>
               </View>

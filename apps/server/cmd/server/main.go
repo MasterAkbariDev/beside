@@ -23,6 +23,13 @@ func main() {
 	dbPath := envOr("DB_PATH", "./beside.db")
 	jwtSecret := envOr("JWT_SECRET", "beside-dev-jwt-secret-change-in-prod")
 	adminSecret := envOr("ADMIN_SECRET", "beside-admin")
+	publicBaseURL := os.Getenv("PUBLIC_BASE_URL")
+	if jwtSecret == "beside-dev-jwt-secret-change-in-prod" {
+		log.Printf("WARNING: JWT_SECRET is using the development default; set JWT_SECRET in production.")
+	}
+	if adminSecret == "beside-admin" {
+		log.Printf("WARNING: ADMIN_SECRET is using the development default; set ADMIN_SECRET in production.")
+	}
 
 	db, err := database.Open(dbPath)
 	if err != nil {
@@ -31,10 +38,11 @@ func main() {
 	defer db.Close()
 
 	srv := &transport.Server{
-		DB:          db,
-		Hub:         events.NewHub(),
-		JWTSecret:   jwtSecret,
-		AdminSecret: adminSecret,
+		DB:            db,
+		Hub:           events.NewHub(),
+		JWTSecret:     jwtSecret,
+		AdminSecret:   adminSecret,
+		PublicBaseURL: publicBaseURL,
 	}
 
 	addr := fmt.Sprintf(":%s", port)

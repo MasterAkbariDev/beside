@@ -82,4 +82,4 @@ Run `go test ./...` from `apps/server`.
 
 ## Release version
 
-The Android app is version **1.0.0**, with version code **3** and OTA runtime **1.0.0-native.3**. Native changes require a new APK. The release guide explains how to clear old server versions and publish the matching APK.
+The Android app is version **1.0.3**, with version code **5** and OTA runtime **1.0.3-native.5**. Native changes require a new APK. See [Release management](docs/releases.md) and [Server deployment (systemd)](docs/deployment.md).

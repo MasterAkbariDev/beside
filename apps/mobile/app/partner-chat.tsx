@@ -15,6 +15,7 @@ import { ArrowLeft, Send } from 'lucide-react-native';
 import { useTheme } from '../src/theme/ThemeProvider';
 import { useAppStore } from '../src/stores/useAppStore';
 import { formatRelativeTime } from '../src/utils/format';
+import { useNow } from '../src/hooks/useNow';
 import { SnappyPressable } from '../src/components/SnappyPressable';
 
 const QUICK_NOTES = [
@@ -33,6 +34,7 @@ export default function PartnerChatScreen() {
   const sendPartnerMessage = useAppStore((s) => s.sendPartnerMessage);
 
   const [draft, setDraft] = useState('');
+  const nowMs = useNow(30_000);
 
   const onSend = () => {
     if (!draft.trim()) return;
@@ -103,7 +105,7 @@ export default function PartnerChatScreen() {
                   marginTop: 4,
                 }}
               >
-                {formatRelativeTime(msg.timestamp)} •{' '}
+                {formatRelativeTime(msg.timestamp, nowMs)} •{' '}
                 {msg.synced ? 'Synced' : 'Queued'}
               </Text>
             </View>

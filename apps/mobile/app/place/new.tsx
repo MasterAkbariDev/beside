@@ -26,6 +26,7 @@ import { ArrowLeft, Maximize2, Minimize2, Minus, Plus } from 'lucide-react-nativ
 import { useTheme } from '../../src/theme/ThemeProvider';
 import { useAppStore } from '../../src/stores/useAppStore';
 import { createGeoJsonCircle } from '../../src/utils/format';
+import { hasUsableLocation } from '../../src/features/location-intelligence/quality';
 import { useThemedMapStyle } from '../../src/features/map/themedMapStyle';
 import { SurfaceCard } from '../../src/components/SurfaceCard';
 import { PlaceIconPicker, PlaceNameSuggestions } from '../../src/components/PlaceOptions';
@@ -61,12 +62,14 @@ export default function NewPlaceScreen() {
   const language = useAppStore((s) => s.language);
   const isRtl = language === 'fa';
   const [mapMaximized, setMapMaximized] = useState(false);
-  const hasPartnerLoc =
-    isPaired &&
-    partner.location.confidence !== 'unavailable' &&
-    Boolean(partner.lastUpdatedAt);
+  const hasPartnerLoc = isPaired && hasUsableLocation(partner.location);
+  const hasSelfLoc = hasUsableLocation(selfLocation);
   const [selectedCoords, setSelectedCoords] = useState(
-    hasPartnerLoc ? partner.location.coordinates : selfLocation.coordinates,
+    hasPartnerLoc
+      ? partner.location.coordinates
+      : hasSelfLoc
+        ? selfLocation.coordinates
+        : null,
   );
 
   const {
@@ -89,7 +92,7 @@ export default function NewPlaceScreen() {
   const radius = watch('radiusMeters');
   const styleUrl = useThemedMapStyle(theme.mode);
   const previewCircle = useMemo(
-    () => createGeoJsonCircle(selectedCoords, radius),
+    () => (selectedCoords ? createGeoJsonCircle(selectedCoords, radius) : null),
     [selectedCoords, radius],
   );
 
@@ -101,6 +104,7 @@ export default function NewPlaceScreen() {
   };
 
   const onSubmit = (data: PlaceFormValues) => {
+    if (!selectedCoords) return;
     addSavedPlace({
       name: data.name.trim(),
       category: data.category,
@@ -161,46 +165,49 @@ export default function NewPlaceScreen() {
           >
             <Camera
               initialViewState={{
-                center: [
-                  selectedCoords.longitude,
-                  selectedCoords.latitude,
-                ],
-                zoom: 14.5,
+                center: selectedCoords
+                  ? [selectedCoords.longitude, selectedCoords.latitude]
+                  : [0, 20],
+                zoom: selectedCoords ? 14.5 : 1.5,
               }}
             />
-            <GeoJSONSource id="preview-geofence" data={previewCircle}>
-              <Layer
-                id="preview-fill"
-                type="fill"
-                paint={{
-                  'fill-color': theme.colors.primaryAccent,
-                  'fill-opacity': 0.18,
-                }}
-              />
-              <Layer
-                id="preview-line"
-                type="line"
-                paint={{
-                  'line-color': theme.colors.primaryAccent,
-                  'line-width': 2,
-                }}
-              />
-            </GeoJSONSource>
-            <Marker
-              id="new-place-pin"
-              lngLat={[selectedCoords.longitude, selectedCoords.latitude]}
-            >
-              <View
-                style={{
-                  width: 14,
-                  height: 14,
-                  borderRadius: 7,
-                  borderWidth: 2,
-                  borderColor: '#FFFFFF',
-                  backgroundColor: theme.colors.primaryAccent,
-                }}
-              />
-            </Marker>
+            {previewCircle ? (
+              <GeoJSONSource id="preview-geofence" data={previewCircle}>
+                <Layer
+                  id="preview-fill"
+                  type="fill"
+                  paint={{
+                    'fill-color': theme.colors.primaryAccent,
+                    'fill-opacity': 0.18,
+                  }}
+                />
+                <Layer
+                  id="preview-line"
+                  type="line"
+                  paint={{
+                    'line-color': theme.colors.primaryAccent,
+                    'line-width': 2,
+                  }}
+                />
+              </GeoJSONSource>
+            ) : null}
+            {selectedCoords ? (
+              <Marker
+                id="new-place-pin"
+                lngLat={[selectedCoords.longitude, selectedCoords.latitude]}
+              >
+                <View
+                  style={{
+                    width: 14,
+                    height: 14,
+                    borderRadius: 7,
+                    borderWidth: 2,
+                    borderColor: '#FFFFFF',
+                    backgroundColor: theme.colors.primaryAccent,
+                  }}
+                />
+              </Marker>
+            ) : null}
           </Map>
           <View
             pointerEvents="none"
@@ -451,46 +458,49 @@ export default function NewPlaceScreen() {
           >
             <Camera
               initialViewState={{
-                center: [
-                  selectedCoords.longitude,
-                  selectedCoords.latitude,
-                ],
-                zoom: 15,
+                center: selectedCoords
+                  ? [selectedCoords.longitude, selectedCoords.latitude]
+                  : [0, 20],
+                zoom: selectedCoords ? 15 : 1.5,
               }}
             />
-            <GeoJSONSource id="preview-geofence-full" data={previewCircle}>
-              <Layer
-                id="preview-fill-full"
-                type="fill"
-                paint={{
-                  'fill-color': theme.colors.primaryAccent,
-                  'fill-opacity': 0.2,
-                }}
-              />
-              <Layer
-                id="preview-line-full"
-                type="line"
-                paint={{
-                  'line-color': theme.colors.primaryAccent,
-                  'line-width': 2.2,
-                }}
-              />
-            </GeoJSONSource>
-            <Marker
-              id="new-place-pin-full"
-              lngLat={[selectedCoords.longitude, selectedCoords.latitude]}
-            >
-              <View
-                style={{
-                  width: 16,
-                  height: 16,
-                  borderRadius: 8,
-                  borderWidth: 2,
-                  borderColor: '#FFFFFF',
-                  backgroundColor: theme.colors.primaryAccent,
-                }}
-              />
-            </Marker>
+            {previewCircle ? (
+              <GeoJSONSource id="preview-geofence-full" data={previewCircle}>
+                <Layer
+                  id="preview-fill-full"
+                  type="fill"
+                  paint={{
+                    'fill-color': theme.colors.primaryAccent,
+                    'fill-opacity': 0.2,
+                  }}
+                />
+                <Layer
+                  id="preview-line-full"
+                  type="line"
+                  paint={{
+                    'line-color': theme.colors.primaryAccent,
+                    'line-width': 2.2,
+                  }}
+                />
+              </GeoJSONSource>
+            ) : null}
+            {selectedCoords ? (
+              <Marker
+                id="new-place-pin-full"
+                lngLat={[selectedCoords.longitude, selectedCoords.latitude]}
+              >
+                <View
+                  style={{
+                    width: 16,
+                    height: 16,
+                    borderRadius: 8,
+                    borderWidth: 2,
+                    borderColor: '#FFFFFF',
+                    backgroundColor: theme.colors.primaryAccent,
+                  }}
+                />
+              </Marker>
+            ) : null}
           </Map>
           <View
             pointerEvents="none"

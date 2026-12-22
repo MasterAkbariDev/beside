@@ -8,6 +8,53 @@ import {
 
 const EARTH_RADIUS_M = 6_371_000;
 const MAX_PLAUSIBLE_GROUND_SPEED_MPS = 55; // ~198 km/h
+export const LOCATION_FRESH_MS = 180_000; // 3 minutes
+export const LOCATION_LAST_KNOWN_MS = 900_000; // 15 minutes
+export const MOVEMENT_FRESH_MS = 180_000; // 3 minutes
+
+export function isValidCoordinates(
+  coords: Coordinates | null | undefined,
+): coords is Coordinates {
+  return Boolean(
+    coords &&
+      Number.isFinite(coords.latitude) &&
+      Number.isFinite(coords.longitude) &&
+      coords.latitude >= -90 &&
+      coords.latitude <= 90 &&
+      coords.longitude >= -180 &&
+      coords.longitude <= 180,
+  );
+}
+
+export function hasUsableLocation(
+  sample: LocationSample | null | undefined,
+): boolean {
+  if (!sample) return false;
+  if (
+    sample.confidence === 'unavailable' ||
+    sample.presentationState === 'unavailable'
+  ) {
+    return false;
+  }
+  const ts = sample.timestamp ? Date.parse(sample.timestamp) : NaN;
+  if (!Number.isFinite(ts) || ts < 946_684_800_000) return false;
+  return isValidCoordinates(sample.coordinates);
+}
+
+export function computeLocationPresentationState(
+  recordedAtIso: string,
+  isOnline: boolean,
+  accuracyMeters = 0,
+  nowMs = Date.now(),
+): LocationPresentationState {
+  const ts = recordedAtIso ? Date.parse(recordedAtIso) : NaN;
+  if (!Number.isFinite(ts) || ts < 946_684_800_000) return 'unavailable';
+  const ageMs = Math.max(0, nowMs - ts);
+  if (ageMs >= LOCATION_LAST_KNOWN_MS) return 'stale';
+  if (!isOnline || ageMs >= LOCATION_FRESH_MS) return 'last_known';
+  if (accuracyMeters > 25) return 'approximate';
+  return 'fresh';
+}
 
 export function haversineDistanceMeters(a: Coordinates, b: Coordinates): number {
   const toRad = (deg: number) => (deg * Math.PI) / 180;

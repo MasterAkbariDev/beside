@@ -215,3 +215,7 @@ export const SCHEMA_V2_STATEMENTS: readonly string[] = [
   );`,
   `CREATE INDEX IF NOT EXISTS idx_partner_messages_time ON partner_messages(timestamp ASC);`,
 ];
+
+export const SCHEMA_V3_STATEMENTS: readonly string[] = [
+  `ALTER TABLE partner_messages ADD COLUMN kind TEXT NOT NULL DEFAULT 'text';`,
+];

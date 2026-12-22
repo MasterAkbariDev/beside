@@ -11,12 +11,16 @@ import (
 	"fmt"
 	"html/template"
 	"io"
+	"math"
 	"math/big"
+	"net"
 	"net/http"
 	"os"
 	"path/filepath"
 	"runtime"
+	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/beside/server/internal/auth"
@@ -39,12 +43,116 @@ func randomInviteCode() string {
 	return fmt.Sprintf("BS-%s-%s", string(buf[:4]), string(buf[4:]))
 }
 
+const movementFreshnessWindow = 3 * time.Minute
+
+type rateLimiter struct {
+	mu      sync.Mutex
+	buckets map[string][]time.Time
+}
+
+func (rl *rateLimiter) allow(key string, limit int, window time.Duration) bool {
+	if rl == nil {
+		return true
+	}
+	now := time.Now()
+	cutoff := now.Add(-window)
+	rl.mu.Lock()
+	defer rl.mu.Unlock()
+	if rl.buckets == nil {
+		rl.buckets = make(map[string][]time.Time)
+	}
+	kept := rl.buckets[key][:0]
+	for _, ts := range rl.buckets[key] {
+		if ts.After(cutoff) {
+			kept = append(kept, ts)
+		}
+	}
+	if len(kept) >= limit {
+		rl.buckets[key] = kept
+		return false
+	}
+	rl.buckets[key] = append(kept, now)
+	return true
+}
+
+func clientIP(r *http.Request) string {
+	if fwd := strings.TrimSpace(r.Header.Get("X-Forwarded-For")); fwd != "" {
+		parts := strings.Split(fwd, ",")
+		if ip := strings.TrimSpace(parts[0]); ip != "" {
+			return ip
+		}
+	}
+	host, _, err := net.SplitHostPort(r.RemoteAddr)
+	if err == nil {
+		return host
+	}
+	return r.RemoteAddr
+}
+
+func isRequestHTTPS(r *http.Request) bool {
+	return r.TLS != nil || strings.EqualFold(r.Header.Get("X-Forwarded-Proto"), "https")
+}
+
+func parseTimestamp(raw string) (time.Time, bool) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return time.Time{}, false
+	}
+	if t, err := time.Parse(time.RFC3339Nano, raw); err == nil {
+		return t.UTC(), true
+	}
+	if t, err := time.Parse(time.RFC3339, raw); err == nil {
+		return t.UTC(), true
+	}
+	return time.Time{}, false
+}
+
+func isValidCoord(lat, lon float64) bool {
+	return !math.IsNaN(lat) && !math.IsInf(lat, 0) &&
+		!math.IsNaN(lon) && !math.IsInf(lon, 0) &&
+		lat >= -90 && lat <= 90 && lon >= -180 && lon <= 180
+}
+
 type Server struct {
-	DB           *sql.DB
-	Hub          *events.Hub
-	JWTSecret    string
-	AdminSecret  string
-	partnerViews partnerViewStore
+	DB            *sql.DB
+	Hub           *events.Hub
+	JWTSecret     string
+	AdminSecret   string
+	PublicBaseURL string
+	partnerViews  partnerViewStore
+	limiterOnce   sync.Once
+	authLimiter   *rateLimiter
+}
+
+func (s *Server) getLimiter() *rateLimiter {
+	s.limiterOnce.Do(func() {
+		s.authLimiter = &rateLimiter{}
+	})
+	return s.authLimiter
+}
+
+func (s *Server) latestPartnerLocationAt(pairID, userID string) (string, time.Time, bool) {
+	rows, err := s.DB.Query(
+		`SELECT recorded_at FROM locations WHERE pair_id = ? AND user_id = ? ORDER BY recorded_at DESC LIMIT 20`,
+		pairID, userID,
+	)
+	if err != nil {
+		return "", time.Time{}, false
+	}
+	defer rows.Close()
+	var bestTime time.Time
+	var bestRaw string
+	for rows.Next() {
+		var raw string
+		if err := rows.Scan(&raw); err != nil {
+			continue
+		}
+		if t, ok := parseTimestamp(raw); ok && (bestRaw == "" || t.After(bestTime)) {
+			bestTime = t
+			bestRaw = t.Format(time.RFC3339)
+		}
+	}
+	return bestRaw, bestTime, bestRaw != ""
 }
 
 func NewRouter(s *Server) http.Handler {
@@ -87,12 +195,14 @@ func NewRouter(s *Server) http.Handler {
 
 	// Auto-Updater, APK Downloads & Authenticated Admin Console
 	mux.HandleFunc("GET /v1/app/version", s.handleGetAppVersion)
+	mux.HandleFunc("GET /v1/events/updates", s.handleUpdatesSSE)
+	s.registerAdminAPIRoutes(mux)
 	mux.HandleFunc("GET /admin", func(w http.ResponseWriter, r *http.Request) {
-		http.Redirect(w, r, "/admin/versions", http.StatusFound)
+		http.Redirect(w, r, "/admin/", http.StatusFound)
 	})
+	mux.HandleFunc("GET /admin/{path...}", s.handleAdminSPAOrLegacy)
 	mux.HandleFunc("POST /admin/login", s.handleAdminLogin)
 	mux.HandleFunc("POST /admin/logout", s.handleAdminLogout)
-	mux.HandleFunc("GET /admin/versions", s.handleAdminVersionsPage)
 	mux.HandleFunc("POST /admin/versions", s.withAdmin(s.handleAdminPublishVersion))
 	mux.HandleFunc("POST /admin/versions/delete", s.withAdmin(s.handleAdminDeleteVersion))
 	mux.HandleFunc("POST /admin/upload-apk", s.withAdmin(s.handleAdminUploadApk))
@@ -175,11 +285,23 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid payload"})
 		return
 	}
+	if !s.getLimiter().allow("login:"+clientIP(r), 20, 15*time.Minute) {
+		writeJSON(w, http.StatusTooManyRequests, map[string]string{"error": "too many login attempts"})
+		return
+	}
 	var uid, hash string
 	err := s.DB.QueryRow(`SELECT id, password_hash FROM users WHERE email = ?`, strings.ToLower(req.Email)).Scan(&uid, &hash)
-	if err != nil || hash != auth.HashPassword(req.Password) {
+	if err != nil {
 		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "invalid credentials"})
 		return
+	}
+	ok, needsRehash := auth.VerifyPassword(req.Password, hash)
+	if !ok {
+		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "invalid credentials"})
+		return
+	}
+	if needsRehash {
+		_, _ = s.DB.Exec(`UPDATE users SET password_hash = ? WHERE id = ?`, auth.HashPassword(req.Password), uid)
 	}
 	writeJSON(w, http.StatusOK, map[string]string{
 		"userId":       uid,
@@ -203,6 +325,10 @@ func (s *Server) handleForgotPassword(w http.ResponseWriter, r *http.Request) {
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || strings.TrimSpace(req.Email) == "" {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "email is required"})
+		return
+	}
+	if !s.getLimiter().allow("reset:"+clientIP(r), 10, 15*time.Minute) {
+		writeJSON(w, http.StatusTooManyRequests, map[string]string{"error": "too many reset attempts"})
 		return
 	}
 	email := strings.ToLower(strings.TrimSpace(req.Email))
@@ -232,6 +358,10 @@ func (s *Server) handleResetPassword(w http.ResponseWriter, r *http.Request) {
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.Email == "" || req.Code == "" || len(req.NewPassword) < 6 {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid payload (password min 6 chars)"})
+		return
+	}
+	if !s.getLimiter().allow("reset:"+clientIP(r), 10, 15*time.Minute) {
+		writeJSON(w, http.StatusTooManyRequests, map[string]string{"error": "too many reset attempts"})
 		return
 	}
 	email := strings.ToLower(strings.TrimSpace(req.Email))
@@ -329,10 +459,17 @@ func (s *Server) handlePairingStatus(w http.ResponseWriter, r *http.Request, uid
 	_ = s.DB.QueryRow(`SELECT name, email, COALESCE(avatar_id, 'bunny') FROM users WHERE id = ?`, uid).Scan(&selfName, &selfEmail, &selfAvatar)
 
 	var pairID, userA, userB, inviteCode, status string
+	// Prefer an active pair over any newer pending invite row.
 	err := s.DB.QueryRow(
-		`SELECT id, user_a, COALESCE(user_b, ''), invite_code, status FROM pairs WHERE (user_a = ? OR user_b = ?) ORDER BY created_at DESC LIMIT 1`,
+		`SELECT id, user_a, COALESCE(user_b, ''), invite_code, status FROM pairs WHERE (user_a = ? OR user_b = ?) AND status = 'active' ORDER BY created_at DESC LIMIT 1`,
 		uid, uid,
 	).Scan(&pairID, &userA, &userB, &inviteCode, &status)
+	if err != nil {
+		err = s.DB.QueryRow(
+			`SELECT id, user_a, COALESCE(user_b, ''), invite_code, status FROM pairs WHERE (user_a = ? OR user_b = ?) ORDER BY created_at DESC LIMIT 1`,
+			uid, uid,
+		).Scan(&pairID, &userA, &userB, &inviteCode, &status)
+	}
 
 	if err != nil {
 		writeJSON(w, http.StatusOK, map[string]any{
@@ -372,9 +509,15 @@ func (s *Server) handlePairingStatus(w http.ResponseWriter, r *http.Request, uid
 	var pName, pEmail, pAvatar, pNet, pCarrier, pWifi, pMove, pTrack, pLastSeen, pLastPhoneAct, pSleepStart, pApp string
 	var pBat, pChg, pSig, pPhoneAct, pSleeping int
 	_ = s.DB.QueryRow(
-		`SELECT name, email, COALESCE(avatar_id, 'kitty'), COALESCE(battery_percent, 100), COALESCE(is_charging, 0), COALESCE(network_type, 'wifi'), COALESCE(carrier_name, ''), COALESCE(wifi_ssid, ''), COALESCE(signal_strength, 3), COALESCE(movement_status, 'stationary'), COALESCE(tracking_status, 'sharing_active'), COALESCE(last_seen_at, ''), COALESCE(is_phone_active, 0), COALESCE(last_phone_activity_at, ''), COALESCE(is_likely_sleeping, 0), COALESCE(sleep_started_at, ''), COALESCE(current_app_name, '') FROM users WHERE id = ?`,
+		`SELECT name, email, COALESCE(avatar_id, 'kitty'), COALESCE(battery_percent, 100), COALESCE(is_charging, 0), COALESCE(network_type, 'wifi'), COALESCE(carrier_name, ''), COALESCE(wifi_ssid, ''), COALESCE(signal_strength, 3), COALESCE(movement_status, 'unknown'), COALESCE(tracking_status, 'sharing_active'), COALESCE(last_seen_at, ''), COALESCE(is_phone_active, 0), COALESCE(last_phone_activity_at, ''), COALESCE(is_likely_sleeping, 0), COALESCE(sleep_started_at, ''), COALESCE(current_app_name, '') FROM users WHERE id = ?`,
 		partnerID,
 	).Scan(&pName, &pEmail, &pAvatar, &pBat, &pChg, &pNet, &pCarrier, &pWifi, &pSig, &pMove, &pTrack, &pLastSeen, &pPhoneAct, &pLastPhoneAct, &pSleeping, &pSleepStart, &pApp)
+
+	lastLocRaw, lastLocTime, hasLoc := s.latestPartnerLocationAt(pairID, partnerID)
+	// Never report walking/driving/running/cycling without a sufficiently recent location sample.
+	if !hasLoc || time.Since(lastLocTime) > movementFreshnessWindow {
+		pMove = "unknown"
+	}
 
 	writeJSON(w, http.StatusOK, map[string]any{
 		"isPaired":   true,
@@ -401,6 +544,7 @@ func (s *Server) handlePairingStatus(w http.ResponseWriter, r *http.Request, uid
 			"movementStatus":      pMove,
 			"trackingStatus":      pTrack,
 			"lastSeenAt":          pLastSeen,
+			"lastLocationAt":      lastLocRaw,
 			"isPhoneActive":       pPhoneAct == 1,
 			"lastPhoneActivityAt": pLastPhoneAct,
 			"isLikelySleeping":    pSleeping == 1,
@@ -417,7 +561,7 @@ func (s *Server) handleUpdateStatus(w http.ResponseWriter, r *http.Request, uid 
 		IsCharging          *bool   `json:"isCharging"`
 		NetworkType         string  `json:"networkType"`
 		CarrierName         string  `json:"carrierName"`
-		WifiSsid            string  `json:"wifiSsid"`
+		WifiSsid            *string `json:"wifiSsid"`
 		SignalStrengthLevel *int    `json:"signalStrengthLevel"`
 		MovementStatus      string  `json:"movementStatus"`
 		IsPhoneActive       *bool   `json:"isPhoneActive"`
@@ -451,39 +595,71 @@ func (s *Server) handleUpdateStatus(w http.ResponseWriter, r *http.Request, uid 
 			sleepInt = 0
 		}
 	}
+	sleepStarted := ""
+	if req.SleepStartedAt != "" {
+		if parsed, ok := parseTimestamp(req.SleepStartedAt); ok {
+			sleepStarted = parsed.Format(time.RFC3339)
+		}
+	}
 	sigVal := -1
 	if req.SignalStrengthLevel != nil {
 		sigVal = *req.SignalStrengthLevel
+	}
+	updateWifi := 0
+	wifiVal := ""
+	if req.WifiSsid != nil {
+		updateWifi = 1
+		wifiVal = *req.WifiSsid
+	}
+	moveStatus := strings.TrimSpace(req.MovementStatus)
+	pairID, pairErr := s.getUserPairID(uid)
+	if moveStatus == "" && pairErr == nil {
+		_, lastLocTime, hasLoc := s.latestPartnerLocationAt(pairID, uid)
+		if !hasLoc || time.Since(lastLocTime) > movementFreshnessWindow {
+			moveStatus = "unknown"
+		}
 	}
 	if req.BatteryPercent != nil {
 		chg := 0
 		if req.IsCharging != nil && *req.IsCharging {
 			chg = 1
 		}
-		_, _ = s.DB.Exec(
-			`UPDATE users SET tracking_status = ?, battery_percent = ?, is_charging = ?, network_type = COALESCE(NULLIF(?, ''), network_type), carrier_name = CASE WHEN ? != '' THEN ? ELSE carrier_name END, wifi_ssid = ?, signal_strength = CASE WHEN ? >= 0 THEN ? ELSE signal_strength END, movement_status = COALESCE(NULLIF(?, ''), movement_status), is_phone_active = CASE WHEN ? >= 0 THEN ? ELSE is_phone_active END, last_phone_activity_at = COALESCE(NULLIF(?, ''), last_phone_activity_at), is_likely_sleeping = CASE WHEN ? >= 0 THEN ? ELSE is_likely_sleeping END, sleep_started_at = CASE WHEN ? = 0 THEN '' ELSE COALESCE(NULLIF(?, ''), sleep_started_at) END, last_seen_at = ? WHERE id = ?`,
-			ts, *req.BatteryPercent, chg, req.NetworkType, req.CarrierName, req.CarrierName, req.WifiSsid, sigVal, sigVal, req.MovementStatus, phoneActInt, phoneActInt, req.LastPhoneActivityAt, sleepInt, sleepInt, sleepInt, req.SleepStartedAt, nowStr, uid,
-		)
+		if _, err := s.DB.Exec(
+			`UPDATE users SET tracking_status = ?, battery_percent = ?, is_charging = ?, network_type = COALESCE(NULLIF(?, ''), network_type), carrier_name = CASE WHEN ? != '' THEN ? ELSE carrier_name END, wifi_ssid = CASE WHEN ? = 1 THEN ? ELSE wifi_ssid END, signal_strength = CASE WHEN ? >= 0 THEN ? ELSE signal_strength END, movement_status = COALESCE(NULLIF(?, ''), movement_status), is_phone_active = CASE WHEN ? >= 0 THEN ? ELSE is_phone_active END, last_phone_activity_at = COALESCE(NULLIF(?, ''), last_phone_activity_at), is_likely_sleeping = CASE WHEN ? >= 0 THEN ? ELSE is_likely_sleeping END, sleep_started_at = CASE WHEN ? = 0 THEN '' ELSE COALESCE(NULLIF(?, ''), sleep_started_at) END, last_seen_at = ? WHERE id = ?`,
+			ts, *req.BatteryPercent, chg, req.NetworkType, req.CarrierName, req.CarrierName, updateWifi, wifiVal, sigVal, sigVal, moveStatus, phoneActInt, phoneActInt, req.LastPhoneActivityAt, sleepInt, sleepInt, sleepInt, sleepStarted, nowStr, uid,
+		); err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "failed to update status"})
+			return
+		}
 	} else {
-		_, _ = s.DB.Exec(`UPDATE users SET tracking_status = ?, last_seen_at = ? WHERE id = ?`, ts, nowStr, uid)
+		if _, err := s.DB.Exec(
+			`UPDATE users SET tracking_status = ?, movement_status = COALESCE(NULLIF(?, ''), movement_status), last_seen_at = ? WHERE id = ?`,
+			ts, moveStatus, nowStr, uid,
+		); err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "failed to update status"})
+			return
+		}
 	}
-	if pairID, err := s.getUserPairID(uid); err == nil {
-		payload, _ := json.Marshal(map[string]any{
+	if pairErr == nil {
+		statusEvent := map[string]any{
 			"userId":              uid,
 			"trackingStatus":      ts,
 			"batteryPercent":      req.BatteryPercent,
 			"isCharging":          req.IsCharging,
 			"networkType":         req.NetworkType,
 			"carrierName":         req.CarrierName,
-			"wifiSsid":            req.WifiSsid,
 			"signalStrengthLevel": req.SignalStrengthLevel,
-			"movementStatus":      req.MovementStatus,
+			"movementStatus":      moveStatus,
 			"isPhoneActive":       req.IsPhoneActive,
 			"lastPhoneActivityAt": req.LastPhoneActivityAt,
 			"isLikelySleeping":    req.IsLikelySleeping,
-			"sleepStartedAt":      req.SleepStartedAt,
+			"sleepStartedAt":      sleepStarted,
 			"lastSeenAt":          nowStr,
-		})
+		}
+		if req.WifiSsid != nil {
+			statusEvent["wifiSsid"] = *req.WifiSsid
+		}
+		payload, _ := json.Marshal(statusEvent)
 		s.Hub.Publish(pairID, "partner_status:"+string(payload))
 	}
 	writeJSON(w, http.StatusOK, map[string]string{"status": "updated"})
@@ -526,6 +702,10 @@ func (s *Server) handleAcceptInvite(w http.ResponseWriter, r *http.Request, uid 
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "inviteCode required"})
 		return
 	}
+	if _, err := s.getUserPairID(uid); err == nil {
+		writeJSON(w, http.StatusConflict, map[string]string{"error": "already paired"})
+		return
+	}
 	res, err := s.DB.Exec(
 		`UPDATE pairs SET user_b = ?, status = 'active' WHERE invite_code = ? AND status = 'pending' AND user_a != ?`,
 		uid, req.InviteCode, uid,
@@ -539,7 +719,9 @@ func (s *Server) handleAcceptInvite(w http.ResponseWriter, r *http.Request, uid 
 		writeJSON(w, http.StatusNotFound, map[string]string{"error": "invalid or already used invite"})
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]string{"status": "paired"})
+	var pairID string
+	_ = s.DB.QueryRow(`SELECT id FROM pairs WHERE invite_code = ? LIMIT 1`, req.InviteCode).Scan(&pairID)
+	writeJSON(w, http.StatusOK, map[string]string{"pairId": pairID, "status": "paired"})
 }
 
 func (s *Server) handleUnpair(w http.ResponseWriter, r *http.Request, uid string) {
@@ -548,10 +730,28 @@ func (s *Server) handleUnpair(w http.ResponseWriter, r *http.Request, uid string
 		writeJSON(w, http.StatusNotFound, map[string]string{"error": "no active pair"})
 		return
 	}
-	_, _ = s.DB.Exec(`DELETE FROM locations WHERE pair_id = ?`, pairID)
-	_, _ = s.DB.Exec(`DELETE FROM messages WHERE pair_id = ?`, pairID)
-	_, _ = s.DB.Exec(`DELETE FROM places WHERE pair_id = ?`, pairID)
-	_, _ = s.DB.Exec(`DELETE FROM pairs WHERE id = ?`, pairID)
+	tx, err := s.DB.Begin()
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "unpair failed"})
+		return
+	}
+	defer func() { _ = tx.Rollback() }()
+	for _, stmt := range []string{
+		`DELETE FROM locations WHERE pair_id = ?`,
+		`DELETE FROM messages WHERE pair_id = ?`,
+		`DELETE FROM places WHERE pair_id = ?`,
+		`DELETE FROM sleep_sessions WHERE pair_id = ?`,
+		`DELETE FROM pairs WHERE id = ?`,
+	} {
+		if _, err := tx.Exec(stmt, pairID); err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "unpair failed"})
+			return
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "unpair failed"})
+		return
+	}
 	writeJSON(w, http.StatusOK, map[string]string{"status": "unpaired"})
 }
 
@@ -561,34 +761,79 @@ func (s *Server) handleSyncLocations(w http.ResponseWriter, r *http.Request, uid
 		writeJSON(w, http.StatusForbidden, map[string]string{"error": "not paired"})
 		return
 	}
+	type syncSample struct {
+		ID             string  `json:"id"`
+		Latitude       float64 `json:"latitude"`
+		Longitude      float64 `json:"longitude"`
+		AccuracyMeters float64 `json:"accuracyMeters"`
+		SpeedMps       float64 `json:"speedMps"`
+		Confidence     string  `json:"confidence"`
+		RecordedAt     string  `json:"recordedAt"`
+	}
 	var req struct {
-		BatteryPercent      *int    `json:"batteryPercent"`
-		IsCharging          *bool   `json:"isCharging"`
-		NetworkType         string  `json:"networkType"`
-		CarrierName         string  `json:"carrierName"`
-		WifiSsid            string  `json:"wifiSsid"`
-		SignalStrengthLevel *int    `json:"signalStrengthLevel"`
-		MovementStatus      string  `json:"movementStatus"`
-		IsPhoneActive       *bool   `json:"isPhoneActive"`
-		LastPhoneActivityAt string  `json:"lastPhoneActivityAt"`
-		IsLikelySleeping    *bool   `json:"isLikelySleeping"`
-		SleepStartedAt      string  `json:"sleepStartedAt"`
-		CurrentAppName      *string `json:"currentAppName"`
-		Samples             []struct {
-			ID             string  `json:"id"`
-			Latitude       float64 `json:"latitude"`
-			Longitude      float64 `json:"longitude"`
-			AccuracyMeters float64 `json:"accuracyMeters"`
-			SpeedMps       float64 `json:"speedMps"`
-			Confidence     string  `json:"confidence"`
-			RecordedAt     string  `json:"recordedAt"`
-		} `json:"samples"`
+		BatteryPercent      *int         `json:"batteryPercent"`
+		IsCharging          *bool        `json:"isCharging"`
+		NetworkType         string       `json:"networkType"`
+		CarrierName         string       `json:"carrierName"`
+		WifiSsid            *string      `json:"wifiSsid"`
+		SignalStrengthLevel *int         `json:"signalStrengthLevel"`
+		MovementStatus      string       `json:"movementStatus"`
+		IsPhoneActive       *bool        `json:"isPhoneActive"`
+		LastPhoneActivityAt string       `json:"lastPhoneActivityAt"`
+		IsLikelySleeping    *bool        `json:"isLikelySleeping"`
+		SleepStartedAt      string       `json:"sleepStartedAt"`
+		CurrentAppName      *string      `json:"currentAppName"`
+		Samples             []syncSample `json:"samples"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid payload"})
 		return
 	}
-	nowStr := time.Now().UTC().Format(time.RFC3339)
+	now := time.Now().UTC()
+	nowStr := now.Format(time.RFC3339)
+
+	// Validate and normalize incoming GPS samples before storing or broadcasting.
+	maxFuture := now.Add(5 * time.Minute)
+	validSamples := make([]syncSample, 0, len(req.Samples))
+	validTimes := make([]time.Time, 0, len(req.Samples))
+	for _, sp := range req.Samples {
+		if strings.TrimSpace(sp.ID) == "" || !isValidCoord(sp.Latitude, sp.Longitude) {
+			continue
+		}
+		if math.IsNaN(sp.AccuracyMeters) || math.IsInf(sp.AccuracyMeters, 0) || sp.AccuracyMeters < 0 || sp.AccuracyMeters > 5000 {
+			continue
+		}
+		if math.IsNaN(sp.SpeedMps) || math.IsInf(sp.SpeedMps, 0) || sp.SpeedMps < 0 {
+			sp.SpeedMps = -1
+		}
+		t, ok := parseTimestamp(sp.RecordedAt)
+		if !ok || t.After(maxFuture) {
+			continue
+		}
+		sp.RecordedAt = t.Format(time.RFC3339)
+		if sp.Confidence != "high" && sp.Confidence != "medium" && sp.Confidence != "low" {
+			sp.Confidence = "medium"
+		}
+		validSamples = append(validSamples, sp)
+		validTimes = append(validTimes, t)
+	}
+	if len(req.Samples) > 0 && len(validSamples) == 0 {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "no valid location samples"})
+		return
+	}
+
+	sleepStarted := ""
+	if req.SleepStartedAt != "" {
+		if parsed, ok := parseTimestamp(req.SleepStartedAt); ok {
+			sleepStarted = parsed.Format(time.RFC3339)
+		}
+	}
+	updateWifi := 0
+	wifiVal := ""
+	if req.WifiSsid != nil {
+		updateWifi = 1
+		wifiVal = *req.WifiSsid
+	}
 	if req.BatteryPercent != nil {
 		chg := 0
 		if req.IsCharging != nil && *req.IsCharging {
@@ -598,9 +843,9 @@ func (s *Server) handleSyncLocations(w http.ResponseWriter, r *http.Request, uid
 		if netType == "" {
 			netType = "wifi"
 		}
-		moveStatus := req.MovementStatus
+		moveStatus := strings.TrimSpace(req.MovementStatus)
 		if moveStatus == "" {
-			moveStatus = "stationary"
+			moveStatus = "unknown"
 		}
 		sigVal := -1
 		if req.SignalStrengthLevel != nil {
@@ -623,41 +868,59 @@ func (s *Server) handleSyncLocations(w http.ResponseWriter, r *http.Request, uid
 			}
 		}
 		_, _ = s.DB.Exec(
-			`UPDATE users SET battery_percent = ?, is_charging = ?, network_type = ?, carrier_name = CASE WHEN ? != '' THEN ? ELSE carrier_name END, wifi_ssid = ?, signal_strength = CASE WHEN ? >= 0 THEN ? ELSE signal_strength END, movement_status = ?, is_phone_active = CASE WHEN ? >= 0 THEN ? ELSE is_phone_active END, last_phone_activity_at = COALESCE(NULLIF(?, ''), last_phone_activity_at), is_likely_sleeping = CASE WHEN ? >= 0 THEN ? ELSE is_likely_sleeping END, sleep_started_at = CASE WHEN ? = 0 THEN '' ELSE COALESCE(NULLIF(?, ''), sleep_started_at) END, last_seen_at = ? WHERE id = ?`,
-			*req.BatteryPercent, chg, netType, req.CarrierName, req.CarrierName, req.WifiSsid, sigVal, sigVal, moveStatus, phoneActInt, phoneActInt, req.LastPhoneActivityAt, sleepInt, sleepInt, sleepInt, req.SleepStartedAt, nowStr, uid,
+			`UPDATE users SET battery_percent = ?, is_charging = ?, network_type = ?, carrier_name = CASE WHEN ? != '' THEN ? ELSE carrier_name END, wifi_ssid = CASE WHEN ? = 1 THEN ? ELSE wifi_ssid END, signal_strength = CASE WHEN ? >= 0 THEN ? ELSE signal_strength END, movement_status = ?, is_phone_active = CASE WHEN ? >= 0 THEN ? ELSE is_phone_active END, last_phone_activity_at = COALESCE(NULLIF(?, ''), last_phone_activity_at), is_likely_sleeping = CASE WHEN ? >= 0 THEN ? ELSE is_likely_sleeping END, sleep_started_at = CASE WHEN ? = 0 THEN '' ELSE COALESCE(NULLIF(?, ''), sleep_started_at) END, last_seen_at = ? WHERE id = ?`,
+			*req.BatteryPercent, chg, netType, req.CarrierName, req.CarrierName, updateWifi, wifiVal, sigVal, sigVal, moveStatus, phoneActInt, phoneActInt, req.LastPhoneActivityAt, sleepInt, sleepInt, sleepInt, sleepStarted, nowStr, uid,
 		)
-	} else if len(req.Samples) > 0 {
-		_, _ = s.DB.Exec(`UPDATE users SET last_seen_at = ?, tracking_status = 'sharing_active', movement_status = COALESCE(NULLIF(?, ''), movement_status) WHERE id = ?`, nowStr, req.MovementStatus, uid)
+	} else if len(validSamples) > 0 {
+		_, _ = s.DB.Exec(`UPDATE users SET last_seen_at = ?, tracking_status = 'sharing_active', movement_status = COALESCE(NULLIF(?, ''), movement_status) WHERE id = ?`, nowStr, strings.TrimSpace(req.MovementStatus), uid)
 	}
-	for _, sp := range req.Samples {
-		_, _ = s.DB.Exec(
+	accepted := 0
+	newestIdx := -1
+	for i, sp := range validSamples {
+		var speedVal any
+		if sp.SpeedMps >= 0 {
+			speedVal = sp.SpeedMps
+		}
+		if _, err := s.DB.Exec(
 			`INSERT OR IGNORE INTO locations (id, pair_id, user_id, latitude, longitude, accuracy_meters, speed_mps, confidence, recorded_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-			sp.ID, pairID, uid, sp.Latitude, sp.Longitude, sp.AccuracyMeters, sp.SpeedMps, sp.Confidence, sp.RecordedAt,
-		)
+			sp.ID, pairID, uid, sp.Latitude, sp.Longitude, sp.AccuracyMeters, speedVal, sp.Confidence, sp.RecordedAt,
+		); err != nil {
+			continue
+		}
+		accepted++
+		if newestIdx == -1 || validTimes[i].After(validTimes[newestIdx]) {
+			newestIdx = i
+		}
 	}
-	if len(req.Samples) > 0 {
-		last := req.Samples[len(req.Samples)-1]
+	if newestIdx >= 0 {
+		last := validSamples[newestIdx]
+		var speedOut any
+		if last.SpeedMps >= 0 {
+			speedOut = last.SpeedMps
+		}
 		payload := map[string]any{
 			"id":                  last.ID,
 			"userId":              uid,
 			"latitude":            last.Latitude,
 			"longitude":           last.Longitude,
 			"accuracyMeters":      last.AccuracyMeters,
-			"speedMps":            last.SpeedMps,
+			"speedMps":            speedOut,
 			"confidence":          last.Confidence,
 			"recordedAt":          last.RecordedAt,
 			"batteryPercent":      req.BatteryPercent,
 			"isCharging":          req.IsCharging,
 			"networkType":         req.NetworkType,
 			"carrierName":         req.CarrierName,
-			"wifiSsid":            req.WifiSsid,
 			"signalStrengthLevel": req.SignalStrengthLevel,
-			"movementStatus":      req.MovementStatus,
+			"movementStatus":      strings.TrimSpace(req.MovementStatus),
 			"isPhoneActive":       req.IsPhoneActive,
 			"lastPhoneActivityAt": req.LastPhoneActivityAt,
 			"isLikelySleeping":    req.IsLikelySleeping,
-			"sleepStartedAt":      req.SleepStartedAt,
+			"sleepStartedAt":      sleepStarted,
 			"lastSeenAt":          nowStr,
+		}
+		if req.WifiSsid != nil {
+			payload["wifiSsid"] = *req.WifiSsid
 		}
 		if req.BatteryPercent == nil {
 			for _, key := range []string{"batteryPercent", "isCharging", "networkType", "carrierName", "wifiSsid", "signalStrengthLevel", "isPhoneActive", "lastPhoneActivityAt", "isLikelySleeping", "sleepStartedAt"} {
@@ -667,7 +930,7 @@ func (s *Server) handleSyncLocations(w http.ResponseWriter, r *http.Request, uid
 		b, _ := json.Marshal(payload)
 		s.Hub.Publish(pairID, "partner_location:"+string(b))
 	}
-	writeJSON(w, http.StatusOK, map[string]int{"accepted": len(req.Samples)})
+	writeJSON(w, http.StatusOK, map[string]int{"accepted": accepted})
 }
 
 func (s *Server) handleGetHistory(w http.ResponseWriter, r *http.Request, uid string) {
@@ -678,11 +941,15 @@ func (s *Server) handleGetHistory(w http.ResponseWriter, r *http.Request, uid st
 	}
 	rows, err := s.DB.Query(
 		`SELECT id, user_id, latitude, longitude, accuracy_meters, speed_mps, confidence, recorded_at FROM (
-			SELECT id, user_id, latitude, longitude, accuracy_meters, speed_mps, confidence, recorded_at
-			FROM locations WHERE pair_id = ? AND user_id = ? ORDER BY recorded_at DESC LIMIT 250
+			SELECT id, user_id, latitude, longitude, accuracy_meters, speed_mps, confidence, recorded_at FROM (
+				SELECT id, user_id, latitude, longitude, accuracy_meters, speed_mps, confidence, recorded_at
+				FROM locations WHERE pair_id = ? AND user_id = ? ORDER BY recorded_at DESC LIMIT 250
+			)
 			UNION ALL
-			SELECT id, user_id, latitude, longitude, accuracy_meters, speed_mps, confidence, recorded_at
-			FROM locations WHERE pair_id = ? AND user_id != ? ORDER BY recorded_at DESC LIMIT 250
+			SELECT id, user_id, latitude, longitude, accuracy_meters, speed_mps, confidence, recorded_at FROM (
+				SELECT id, user_id, latitude, longitude, accuracy_meters, speed_mps, confidence, recorded_at
+				FROM locations WHERE pair_id = ? AND user_id != ? ORDER BY recorded_at DESC LIMIT 250
+			)
 		) ORDER BY recorded_at DESC`,
 		pairID, uid, pairID, uid,
 	)
@@ -693,22 +960,35 @@ func (s *Server) handleGetHistory(w http.ResponseWriter, r *http.Request, uid st
 	defer rows.Close()
 
 	type locItem struct {
-		ID             string  `json:"id"`
-		UserID         string  `json:"userId"`
-		Latitude       float64 `json:"latitude"`
-		Longitude      float64 `json:"longitude"`
-		AccuracyMeters float64 `json:"accuracyMeters"`
-		SpeedMps       float64 `json:"speedMps"`
-		Confidence     string  `json:"confidence"`
-		RecordedAt     string  `json:"recordedAt"`
+		ID             string   `json:"id"`
+		UserID         string   `json:"userId"`
+		Latitude       float64  `json:"latitude"`
+		Longitude      float64  `json:"longitude"`
+		AccuracyMeters float64  `json:"accuracyMeters"`
+		SpeedMps       *float64 `json:"speedMps"`
+		Confidence     string   `json:"confidence"`
+		RecordedAt     string   `json:"recordedAt"`
+		parsedTime     time.Time
 	}
 	items := []locItem{}
 	for rows.Next() {
 		var it locItem
-		if err := rows.Scan(&it.ID, &it.UserID, &it.Latitude, &it.Longitude, &it.AccuracyMeters, &it.SpeedMps, &it.Confidence, &it.RecordedAt); err == nil {
+		var spd sql.NullFloat64
+		if err := rows.Scan(&it.ID, &it.UserID, &it.Latitude, &it.Longitude, &it.AccuracyMeters, &spd, &it.Confidence, &it.RecordedAt); err == nil {
+			if spd.Valid {
+				v := spd.Float64
+				it.SpeedMps = &v
+			}
+			if t, ok := parseTimestamp(it.RecordedAt); ok {
+				it.parsedTime = t
+				it.RecordedAt = t.Format(time.RFC3339)
+			}
 			items = append(items, it)
 		}
 	}
+	sort.Slice(items, func(i, j int) bool {
+		return items[i].parsedTime.After(items[j].parsedTime)
+	})
 	writeJSON(w, http.StatusOK, map[string]any{"locations": items})
 }
 
@@ -790,10 +1070,16 @@ func (s *Server) handleSSE(w http.ResponseWriter, r *http.Request, uid string) {
 	_, _ = fmt.Fprintf(w, "event: connected\ndata: {\"pairId\":%q}\n\n", pairID)
 	flusher.Flush()
 
+	keepalive := time.NewTicker(25 * time.Second)
+	defer keepalive.Stop()
+
 	for {
 		select {
 		case <-r.Context().Done():
 			return
+		case <-keepalive.C:
+			_, _ = fmt.Fprintf(w, ": keepalive\n\n")
+			flusher.Flush()
 		case msg := <-ch:
 			_, _ = fmt.Fprintf(w, "data: %s\n\n", msg)
 			flusher.Flush()
@@ -812,6 +1098,8 @@ func (s *Server) handleUpsertSleep(w http.ResponseWriter, r *http.Request, uid s
 		DateKey         string `json:"dateKey"`
 		SleepStart      string `json:"sleepStart"`
 		WakeTime        string `json:"wakeTime"`
+		SleepStartAt    string `json:"sleepStartAt"`
+		WakeAt          string `json:"wakeAt"`
 		DurationMinutes int    `json:"durationMinutes"`
 		IsOngoing       bool   `json:"isOngoing"`
 		ConfidenceNote  string `json:"confidenceNote"`
@@ -820,11 +1108,19 @@ func (s *Server) handleUpsertSleep(w http.ResponseWriter, r *http.Request, uid s
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid sleep payload"})
 		return
 	}
+	if req.DateKey == "" {
+		req.DateKey = time.Now().UTC().Format("2006-01-02")
+	}
 	if req.ID == "" {
 		req.ID = fmt.Sprintf("sleep-%s-%s", uid, req.DateKey)
 	}
-	if req.DateKey == "" {
-		req.DateKey = time.Now().UTC().Format("2006-01-02")
+	sleepStartAt := ""
+	if parsed, ok := parseTimestamp(req.SleepStartAt); ok {
+		sleepStartAt = parsed.Format(time.RFC3339)
+	}
+	wakeAt := ""
+	if parsed, ok := parseTimestamp(req.WakeAt); ok {
+		wakeAt = parsed.Format(time.RFC3339)
 	}
 	now := time.Now().UTC().Format(time.RFC3339)
 	ongoingInt := 0
@@ -832,19 +1128,25 @@ func (s *Server) handleUpsertSleep(w http.ResponseWriter, r *http.Request, uid s
 		ongoingInt = 1
 	}
 	_, err = s.DB.Exec(
-		`INSERT INTO sleep_sessions (id, pair_id, user_id, date_key, sleep_start, wake_time, duration_minutes, is_ongoing, confidence_note, updated_at)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-		 ON CONFLICT(id) DO UPDATE SET wake_time = excluded.wake_time, duration_minutes = excluded.duration_minutes, is_ongoing = excluded.is_ongoing, confidence_note = excluded.confidence_note, updated_at = excluded.updated_at`,
-		req.ID, pairID, uid, req.DateKey, req.SleepStart, req.WakeTime, req.DurationMinutes, ongoingInt, req.ConfidenceNote, now,
+		`INSERT INTO sleep_sessions (id, pair_id, user_id, date_key, sleep_start, wake_time, duration_minutes, is_ongoing, confidence_note, updated_at, sleep_start_at, wake_at)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		 ON CONFLICT(id) DO UPDATE SET wake_time = excluded.wake_time, duration_minutes = excluded.duration_minutes, is_ongoing = excluded.is_ongoing, confidence_note = excluded.confidence_note, updated_at = excluded.updated_at, sleep_start_at = COALESCE(NULLIF(excluded.sleep_start_at, ''), sleep_sessions.sleep_start_at), wake_at = excluded.wake_at`,
+		req.ID, pairID, uid, req.DateKey, req.SleepStart, req.WakeTime, req.DurationMinutes, ongoingInt, req.ConfidenceNote, now, sleepStartAt, wakeAt,
 	)
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "failed to store sleep session"})
 		return
 	}
-	_, _ = s.DB.Exec(
-		`UPDATE users SET is_likely_sleeping = ?, sleep_started_at = CASE WHEN ? = 1 THEN ? ELSE '' END WHERE id = ?`,
-		ongoingInt, ongoingInt, req.SleepStart, uid,
-	)
+	// Never overwrite users.sleep_started_at (ISO UTC) with an "HH:mm" display string.
+	if ongoingInt == 1 {
+		if sleepStartAt != "" {
+			_, _ = s.DB.Exec(`UPDATE users SET is_likely_sleeping = 1, sleep_started_at = ? WHERE id = ?`, sleepStartAt, uid)
+		} else {
+			_, _ = s.DB.Exec(`UPDATE users SET is_likely_sleeping = 1 WHERE id = ?`, uid)
+		}
+	} else {
+		_, _ = s.DB.Exec(`UPDATE users SET is_likely_sleeping = 0, sleep_started_at = '' WHERE id = ?`, uid)
+	}
 	writeJSON(w, http.StatusOK, map[string]any{"id": req.ID, "status": "saved"})
 }
 
@@ -855,7 +1157,7 @@ func (s *Server) handleListSleep(w http.ResponseWriter, r *http.Request, uid str
 		return
 	}
 	rows, err := s.DB.Query(
-		`SELECT id, user_id, date_key, sleep_start, wake_time, duration_minutes, is_ongoing, confidence_note, updated_at FROM sleep_sessions WHERE pair_id = ? ORDER BY date_key DESC, sleep_start DESC LIMIT 30`,
+		`SELECT id, user_id, date_key, sleep_start, wake_time, duration_minutes, is_ongoing, confidence_note, updated_at, COALESCE(sleep_start_at, ''), COALESCE(wake_at, '') FROM sleep_sessions WHERE pair_id = ? ORDER BY date_key DESC, sleep_start DESC LIMIT 30`,
 		pairID,
 	)
 	if err != nil {
@@ -869,6 +1171,8 @@ func (s *Server) handleListSleep(w http.ResponseWriter, r *http.Request, uid str
 		DateKey         string `json:"dateKey"`
 		SleepStart      string `json:"sleepStart"`
 		WakeTime        string `json:"wakeTime"`
+		SleepStartAt    string `json:"sleepStartAt,omitempty"`
+		WakeAt          string `json:"wakeAt,omitempty"`
 		DurationMinutes int    `json:"durationMinutes"`
 		IsOngoing       bool   `json:"isOngoing"`
 		ConfidenceNote  string `json:"confidenceNote"`
@@ -878,7 +1182,7 @@ func (s *Server) handleListSleep(w http.ResponseWriter, r *http.Request, uid str
 	for rows.Next() {
 		var it sleepItem
 		var ongoing int
-		if err := rows.Scan(&it.ID, &it.UserID, &it.DateKey, &it.SleepStart, &it.WakeTime, &it.DurationMinutes, &ongoing, &it.ConfidenceNote, &it.UpdatedAt); err == nil {
+		if err := rows.Scan(&it.ID, &it.UserID, &it.DateKey, &it.SleepStart, &it.WakeTime, &it.DurationMinutes, &ongoing, &it.ConfidenceNote, &it.UpdatedAt, &it.SleepStartAt, &it.WakeAt); err == nil {
 			it.IsOngoing = ongoing == 1
 			items = append(items, it)
 		}
@@ -886,31 +1190,139 @@ func (s *Server) handleListSleep(w http.ResponseWriter, r *http.Request, uid str
 	writeJSON(w, http.StatusOK, map[string]any{"sessions": items})
 }
 
+func (s *Server) handleUpdatesSSE(w http.ResponseWriter, r *http.Request) {
+	flusher, ok := w.(http.Flusher)
+	if !ok {
+		http.Error(w, "streaming unsupported", http.StatusInternalServerError)
+		return
+	}
+	w.Header().Set("Content-Type", "text/event-stream")
+	w.Header().Set("Cache-Control", "no-cache")
+	w.Header().Set("Connection", "keep-alive")
+
+	ch := s.Hub.Subscribe("__updates__")
+	defer s.Hub.Unsubscribe("__updates__", ch)
+
+	_, _ = fmt.Fprintf(w, "event: connected\ndata: {\"channel\":\"updates\"}\n\n")
+	flusher.Flush()
+
+	keepalive := time.NewTicker(25 * time.Second)
+	defer keepalive.Stop()
+
+	for {
+		select {
+		case <-r.Context().Done():
+			return
+		case <-keepalive.C:
+			_, _ = fmt.Fprintf(w, ": keepalive\n\n")
+			flusher.Flush()
+		case msg := <-ch:
+			if strings.HasPrefix(msg, "app_update:") {
+				_, _ = fmt.Fprintf(w, "data: %s\n\n", msg)
+				flusher.Flush()
+			}
+		}
+	}
+}
+
+func (s *Server) broadcastAppUpdate(version string, forced bool, notes, dlURL, sha string, sizeBytes int64, notifyUsers bool, publishedAt string) {
+	if !notifyUsers {
+		return
+	}
+	payload, _ := json.Marshal(map[string]any{
+		"latestVersion": version,
+		"isForced":      forced,
+		"releaseNotes":  notes,
+		"downloadUrl":   dlURL,
+		"sha256":        sha,
+		"sizeBytes":     sizeBytes,
+		"notifyUsers":   notifyUsers,
+		"publishedAt":   publishedAt,
+	})
+	s.Hub.PublishAll("app_update:" + string(payload))
+}
+
 func (s *Server) handleGetAppVersion(w http.ResponseWriter, r *http.Request) {
-	var version, notes, url string
-	var forced int
-	err := s.DB.QueryRow(`SELECT version, is_forced, release_notes, download_url FROM app_versions ORDER BY id DESC LIMIT 1`).Scan(&version, &forced, &notes, &url)
+	var version, notes, url, sha, createdAt string
+	var forced, notify int
+	var sizeBytes int64
+	err := s.DB.QueryRow(
+		`SELECT version, is_forced, release_notes, download_url, COALESCE(sha256, ''), COALESCE(size_bytes, 0), COALESCE(notify_users, 1), created_at FROM app_versions ORDER BY id DESC LIMIT 1`,
+	).Scan(&version, &forced, &notes, &url, &sha, &sizeBytes, &notify, &createdAt)
 	if err != nil {
 		writeJSON(w, http.StatusOK, map[string]any{
 			"latestVersion": "1.0.0",
 			"isForced":      false,
 			"releaseNotes":  "Initial release",
 			"downloadUrl":   "",
+			"sha256":        "",
+			"sizeBytes":     0,
+			"notifyUsers":   false,
+			"publishedAt":   "",
 		})
 		return
+	}
+	if sizeBytes <= 0 || sha == "" {
+		if exists, sz, _, fileSha := fileInfoWithSha(filepath.Join("downloads", "beside-latest.apk")); exists {
+			if sizeBytes <= 0 {
+				sizeBytes = sz
+			}
+			if sha == "" {
+				sha = fileSha
+			}
+		}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"latestVersion": version,
 		"isForced":      forced == 1,
 		"releaseNotes":  notes,
 		"downloadUrl":   url,
+		"sha256":        sha,
+		"sizeBytes":     sizeBytes,
+		"notifyUsers":   notify == 1,
+		"publishedAt":   createdAt,
 	})
 }
 
+const adminSessionTTL = 7 * 24 * time.Hour
+
 func (s *Server) signAdminSession() string {
+	return s.signAdminSessionAt(time.Now().UTC())
+}
+
+func (s *Server) signAdminSessionAt(now time.Time) string {
+	iat := now.Unix()
+	exp := now.Add(adminSessionTTL).Unix()
+	payload := fmt.Sprintf("admin|%d|%d", iat, exp)
 	mac := hmac.New(sha256.New, []byte(s.AdminSecret+"|beside_admin"))
-	_, _ = mac.Write([]byte("admin_authenticated_v1"))
-	return hex.EncodeToString(mac.Sum(nil))
+	_, _ = mac.Write([]byte(payload))
+	sig := hex.EncodeToString(mac.Sum(nil))
+	return payload + "|" + sig
+}
+
+func (s *Server) verifyAdminSessionAt(token string, now time.Time) bool {
+	if s.AdminSecret == "" || token == "" {
+		return false
+	}
+	parts := strings.Split(token, "|")
+	if len(parts) != 4 || parts[0] != "admin" {
+		return false
+	}
+	var iat, exp int64
+	if _, err := fmt.Sscanf(parts[1], "%d", &iat); err != nil {
+		return false
+	}
+	if _, err := fmt.Sscanf(parts[2], "%d", &exp); err != nil {
+		return false
+	}
+	if exp <= now.Unix() || iat > now.Add(5*time.Minute).Unix() || exp <= iat {
+		return false
+	}
+	payload := parts[0] + "|" + parts[1] + "|" + parts[2]
+	mac := hmac.New(sha256.New, []byte(s.AdminSecret+"|beside_admin"))
+	_, _ = mac.Write([]byte(payload))
+	expected := hex.EncodeToString(mac.Sum(nil))
+	return subtle.ConstantTimeCompare([]byte(parts[3]), []byte(expected)) == 1
 }
 
 func (s *Server) isAdminAuthenticated(r *http.Request) bool {
@@ -918,8 +1330,7 @@ func (s *Server) isAdminAuthenticated(r *http.Request) bool {
 	if err != nil || c.Value == "" {
 		return false
 	}
-	expected := s.signAdminSession()
-	return subtle.ConstantTimeCompare([]byte(c.Value), []byte(expected)) == 1
+	return s.verifyAdminSessionAt(c.Value, time.Now().UTC())
 }
 
 func (s *Server) withAdmin(next http.HandlerFunc) http.HandlerFunc {
@@ -956,6 +1367,10 @@ button { width: 100%; background: #F08A9D; color: #121016; font-weight: 700; bor
 </body></html>`))
 
 func (s *Server) handleAdminLogin(w http.ResponseWriter, r *http.Request) {
+	if !s.getLimiter().allow("admin_login:"+clientIP(r), 10, 15*time.Minute) {
+		http.Redirect(w, r, "/admin/versions?err=invalid", http.StatusSeeOther)
+		return
+	}
 	_ = r.ParseForm()
 	secret := r.FormValue("secret")
 	if subtle.ConstantTimeCompare([]byte(secret), []byte(s.AdminSecret)) != 1 {
@@ -968,6 +1383,7 @@ func (s *Server) handleAdminLogin(w http.ResponseWriter, r *http.Request) {
 		Value:    s.signAdminSession(),
 		Path:     "/",
 		HttpOnly: true,
+		Secure:   isRequestHTTPS(r),
 		SameSite: http.SameSiteStrictMode,
 		MaxAge:   86400 * 7,
 	})
@@ -1021,7 +1437,7 @@ pre { background: #16131F; border: 1px solid #3E3754; border-radius: 12px; paddi
 <div class="topbar">
   <div>
     <h2>Beside — Admin Console</h2>
-    <div class="sub">beside-server • YOUR-DOMAIN.example • Latest: v{{.Version}} • Uptime: {{.Uptime}}</div>
+    <div class="sub">beside-server • Latest: v{{.Version}} • Uptime: {{.Uptime}}</div>
   </div>
   <form method="POST" action="/admin/logout"><button class="btn-secondary" type="submit">Sign Out</button></form>
 </div>
@@ -1229,7 +1645,9 @@ func (s *Server) handleAdminVersionsPage(w http.ResponseWriter, r *http.Request)
 		notes = "Initial Beside release"
 	}
 	if url == "" {
-		url = "https://YOUR-DOMAIN.example/downloads/beside-latest.apk"
+		if base := strings.TrimRight(strings.TrimSpace(s.PublicBaseURL), "/"); base != "" {
+			url = base + "/downloads/beside-latest.apk"
+		}
 	}
 	apkStatus := "APK file not uploaded yet (place file at downloads/beside-latest.apk)"
 	if info, err := os.Stat(filepath.Join("downloads", "beside-latest.apk")); err == nil {
@@ -1269,11 +1687,12 @@ func (s *Server) handleAdminVersionsPage(w http.ResponseWriter, r *http.Request)
 
 	type resetRow struct{ Email, Code, ExpiresAt string }
 	var resets []resetRow
-	if rows, err := s.DB.Query(`SELECT email, code, expires_at FROM password_resets WHERE used = 0 ORDER BY id DESC LIMIT 20`); err == nil {
+	if rows, err := s.DB.Query(`SELECT email, expires_at FROM password_resets WHERE used = 0 ORDER BY id DESC LIMIT 20`); err == nil {
 		defer rows.Close()
 		for rows.Next() {
 			var rr resetRow
-			_ = rows.Scan(&rr.Email, &rr.Code, &rr.ExpiresAt)
+			_ = rows.Scan(&rr.Email, &rr.ExpiresAt)
+			rr.Code = "••••••"
 			resets = append(resets, rr)
 		}
 	}
@@ -1354,15 +1773,27 @@ func (s *Server) handleAdminPublishVersion(w http.ResponseWriter, r *http.Reques
 	if r.FormValue("is_forced") == "1" {
 		forced = 1
 	}
+	notifyUsers := r.FormValue("notify_users") != "0"
+	notifyInt := 0
+	if notifyUsers {
+		notifyInt = 1
+	}
+	ver := strings.TrimSpace(r.FormValue("version"))
+	notes := strings.TrimSpace(r.FormValue("release_notes"))
+	dl := strings.TrimSpace(r.FormValue("download_url"))
+	var sha string
+	var sizeBytes int64
+	if exists, sz, _, fileSha := fileInfoWithSha(filepath.Join("downloads", "beside-latest.apk")); exists {
+		sha = fileSha
+		sizeBytes = sz
+	}
+	now := time.Now().UTC().Format(time.RFC3339)
 	_, _ = s.DB.Exec(
-		`INSERT INTO app_versions (version, is_forced, release_notes, download_url, created_at) VALUES (?, ?, ?, ?, ?)`,
-		r.FormValue("version"),
-		forced,
-		r.FormValue("release_notes"),
-		r.FormValue("download_url"),
-		time.Now().UTC().Format(time.RFC3339),
+		`INSERT INTO app_versions (version, is_forced, release_notes, download_url, sha256, size_bytes, notify_users, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+		ver, forced, notes, dl, sha, sizeBytes, notifyInt, now,
 	)
-	s.logAudit("INFO", "admin.version_publish", "Published v"+r.FormValue("version"))
+	s.broadcastAppUpdate(ver, forced == 1, notes, dl, sha, sizeBytes, notifyUsers, now)
+	s.logAudit("INFO", "admin.version_publish", "Published v"+ver)
 	http.Redirect(w, r, "/admin/versions", http.StatusSeeOther)
 }
 
@@ -1427,9 +1858,31 @@ func (s *Server) handleAdminDeleteUser(w http.ResponseWriter, r *http.Request) {
 	_ = r.ParseForm()
 	uid := r.FormValue("user_id")
 	if uid != "" {
-		_, _ = s.DB.Exec(`DELETE FROM pairs WHERE user_a = ? OR user_b = ?`, uid, uid)
-		_, _ = s.DB.Exec(`DELETE FROM users WHERE id = ?`, uid)
-		s.logAudit("WARN", "admin.user_delete", "Deleted user "+uid)
+		tx, err := s.DB.Begin()
+		if err == nil {
+			defer func() { _ = tx.Rollback() }()
+			if rows, qErr := tx.Query(`SELECT id FROM pairs WHERE user_a = ? OR user_b = ?`, uid, uid); qErr == nil {
+				var pids []string
+				for rows.Next() {
+					var pid string
+					if rows.Scan(&pid) == nil {
+						pids = append(pids, pid)
+					}
+				}
+				_ = rows.Close()
+				for _, pid := range pids {
+					_, _ = tx.Exec(`DELETE FROM locations WHERE pair_id = ?`, pid)
+					_, _ = tx.Exec(`DELETE FROM messages WHERE pair_id = ?`, pid)
+					_, _ = tx.Exec(`DELETE FROM places WHERE pair_id = ?`, pid)
+					_, _ = tx.Exec(`DELETE FROM sleep_sessions WHERE pair_id = ?`, pid)
+				}
+			}
+			_, _ = tx.Exec(`DELETE FROM pairs WHERE user_a = ? OR user_b = ?`, uid, uid)
+			_, _ = tx.Exec(`DELETE FROM users WHERE id = ?`, uid)
+			if tx.Commit() == nil {
+				s.logAudit("WARN", "admin.user_delete", "Deleted user "+uid)
+			}
+		}
 	}
 	http.Redirect(w, r, "/admin/versions", http.StatusSeeOther)
 }
@@ -1438,8 +1891,18 @@ func (s *Server) handleAdminDeletePair(w http.ResponseWriter, r *http.Request) {
 	_ = r.ParseForm()
 	pid := r.FormValue("pair_id")
 	if pid != "" {
-		_, _ = s.DB.Exec(`DELETE FROM pairs WHERE id = ?`, pid)
-		s.logAudit("WARN", "admin.pair_delete", "Removed pair "+pid)
+		tx, err := s.DB.Begin()
+		if err == nil {
+			defer func() { _ = tx.Rollback() }()
+			_, _ = tx.Exec(`DELETE FROM locations WHERE pair_id = ?`, pid)
+			_, _ = tx.Exec(`DELETE FROM messages WHERE pair_id = ?`, pid)
+			_, _ = tx.Exec(`DELETE FROM places WHERE pair_id = ?`, pid)
+			_, _ = tx.Exec(`DELETE FROM sleep_sessions WHERE pair_id = ?`, pid)
+			_, _ = tx.Exec(`DELETE FROM pairs WHERE id = ?`, pid)
+			if tx.Commit() == nil {
+				s.logAudit("WARN", "admin.pair_delete", "Removed pair "+pid)
+			}
+		}
 	}
 	http.Redirect(w, r, "/admin/versions", http.StatusSeeOther)
 }

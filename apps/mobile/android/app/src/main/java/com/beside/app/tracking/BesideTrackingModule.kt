@@ -55,7 +55,7 @@ class BesideTrackingModule(
       if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
         val cb = object : TelephonyCallback(), TelephonyCallback.DisplayInfoListener {
           override fun onDisplayInfoChanged(telephonyDisplayInfo: TelephonyDisplayInfo) {
-            BesideBackgroundPrefs.overrideNetworkType = telephonyDisplayInfo.overrideNetworkType
+            BesideBackgroundPrefs.setOverrideNetworkType(reactContext, telephonyDisplayInfo.overrideNetworkType)
           }
         }
         tm.registerTelephonyCallback(reactContext.mainExecutor, cb)
@@ -65,7 +65,7 @@ class BesideTrackingModule(
         val listener = object : PhoneStateListener() {
           @Deprecated("Deprecated in Java")
           override fun onDisplayInfoChanged(telephonyDisplayInfo: TelephonyDisplayInfo) {
-            BesideBackgroundPrefs.overrideNetworkType = telephonyDisplayInfo.overrideNetworkType
+            BesideBackgroundPrefs.setOverrideNetworkType(reactContext, telephonyDisplayInfo.overrideNetworkType)
           }
         }
         @Suppress("DEPRECATION")
@@ -90,7 +90,7 @@ class BesideTrackingModule(
     promise: Promise
   ) {
     try {
-      reactContext.getSharedPreferences("beside_tracking_profile", Context.MODE_PRIVATE).edit().putString("profile", trackingProfile).apply()
+      BesideBackgroundPrefs.saveTrackingProfile(reactContext, trackingProfile)
       BesideBackgroundPrefs.saveConfig(
         context = reactContext,
         serverBaseUrl = serverBaseUrl,
@@ -115,8 +115,9 @@ class BesideTrackingModule(
           work
         )
       }
-      // Stop background work when sharing is disabled.
+      // Stop background work and clear session-scoped native state when sharing is disabled.
       if (!enabled) {
+        BesideBackgroundPrefs.clearSessionState(reactContext)
         reactContext.stopService(Intent(reactContext, BesideLocationService::class.java))
         WorkManager.getInstance(reactContext).cancelUniqueWork(WORK_NAME)
       }
@@ -442,6 +443,43 @@ class BesideTrackingModule(
   }
 
   @ReactMethod
+  fun isServiceRunning(promise: Promise) {
+    try {
+      val am = reactContext.getSystemService(Context.ACTIVITY_SERVICE) as android.app.ActivityManager
+      @Suppress("DEPRECATION")
+      val running = am.getRunningServices(Int.MAX_VALUE).any {
+        it.service.className == BesideLocationService::class.java.name
+      }
+      val heartbeatAgeMs = System.currentTimeMillis() - BesideBackgroundPrefs.getServiceHeartbeatMs(reactContext)
+      val recentHeartbeat = heartbeatAgeMs in 0L..600_000L && BesideBackgroundPrefs.isTrackingEnabled(reactContext)
+      promise.resolve(running || recentHeartbeat)
+    } catch (_: Exception) {
+      promise.resolve(false)
+    }
+  }
+
+  @ReactMethod
+  fun consumePendingNativeAlerts(promise: Promise) {
+    try {
+      val items = BesideBackgroundPrefs.consumePendingNativeAlerts(reactContext)
+      val arr = Arguments.createArray()
+      for (obj in items) {
+        val map = Arguments.createMap().apply {
+          putString("id", obj.optString("id"))
+          putString("category", obj.optString("category", "status"))
+          putString("title", obj.optString("title"))
+          putString("description", obj.optString("description"))
+          putString("timestamp", obj.optString("timestamp"))
+        }
+        arr.pushMap(map)
+      }
+      promise.resolve(arr)
+    } catch (_: Exception) {
+      promise.resolve(Arguments.createArray())
+    }
+  }
+
+  @ReactMethod
   fun stopForegroundTracking(promise: Promise) {
     try {
       val intent = Intent(reactContext, BesideLocationService::class.java).apply {
@@ -724,6 +762,83 @@ class BesideTrackingModule(
     } catch (_: Exception) {
       promise.resolve(false)
     }
+  }
+
+  @ReactMethod
+  fun downloadAndInstallApk(
+    downloadUrl: String,
+    version: String,
+    expectedSha256: String,
+    expectedSizeBytes: Double,
+    promise: Promise
+  ) {
+    try {
+      BesideApkUpdater.startDownloadAndInstall(
+        reactContext = reactApplicationContext,
+        downloadUrl = downloadUrl,
+        version = version,
+        expectedSha256 = expectedSha256,
+        expectedSizeBytes = expectedSizeBytes.toLong().coerceAtLeast(0L)
+      )
+      promise.resolve(true)
+    } catch (e: Exception) {
+      promise.reject("APK_UPDATE_ERROR", e.message, e)
+    }
+  }
+
+  @ReactMethod
+  fun cancelApkDownload(promise: Promise) {
+    BesideApkUpdater.cancel()
+    promise.resolve(true)
+  }
+
+  @ReactMethod
+  fun canRequestPackageInstalls(promise: Promise) {
+    promise.resolve(BesideApkUpdater.canRequestPackageInstalls(reactApplicationContext))
+  }
+
+  @ReactMethod
+  fun openInstallPermissionSettings(promise: Promise) {
+    promise.resolve(BesideApkUpdater.openInstallPermissionSettings(reactApplicationContext))
+  }
+
+  @ReactMethod
+  fun installApkAtPath(filePath: String, promise: Promise) {
+    val (ok, msg) = BesideApkUpdater.launchInstaller(reactApplicationContext, filePath)
+    val res = Arguments.createMap().apply {
+      putBoolean("ok", ok)
+      putString("message", msg)
+    }
+    promise.resolve(res)
+  }
+
+  @ReactMethod
+  fun getApkDownloadState(promise: Promise) {
+    promise.resolve(BesideApkUpdater.snapshotMap())
+  }
+
+  @ReactMethod
+  fun showUpdateNotification(version: String, notes: String, isForced: Boolean, promise: Promise) {
+    try {
+      val prev = BesideBackgroundPrefs.getLastNotifiedApkVersion(reactApplicationContext)
+      if (prev != version) {
+        BesideBackgroundPrefs.setLastNotifiedApkVersion(reactApplicationContext, version)
+        BesideBackgroundPrefs.showUpdateAvailableNotification(reactApplicationContext, version, notes, isForced)
+      }
+      promise.resolve(true)
+    } catch (_: Exception) {
+      promise.resolve(false)
+    }
+  }
+
+  @ReactMethod
+  fun addListener(eventName: String) {
+    // Required for NativeEventEmitter / DeviceEventEmitter compatibility
+  }
+
+  @ReactMethod
+  fun removeListeners(count: Int) {
+    // Required for NativeEventEmitter / DeviceEventEmitter compatibility
   }
 
   companion object {

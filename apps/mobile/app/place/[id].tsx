@@ -67,17 +67,17 @@ export default function EditPlaceScreen() {
   );
   const [mapMaximized, setMapMaximized] = useState(false);
   const [coordinates, setCoordinates] = useState(
-    place?.coordinates ?? { latitude: 35.7, longitude: 51.4 },
+    place?.coordinates ?? null,
   );
 
   const styleUrl = useThemedMapStyle(theme.mode);
 
   const geofenceCircle = useMemo(() => {
-    if (!place) return null;
+    if (!place || !coordinates) return null;
     return createGeoJsonCircle(coordinates, radiusMeters);
   }, [place, coordinates, radiusMeters]);
 
-  if (!place || !geofenceCircle) {
+  if (!place || !coordinates || !geofenceCircle) {
     return (
       <View
         style={[

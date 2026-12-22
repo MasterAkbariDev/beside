@@ -11,6 +11,16 @@ import {
 
 const geocodeCache = new Map<string, string>();
 const osrmRouteCache = new Map<string, Coordinates[]>();
+const NOMINATIM_MIN_INTERVAL_MS = 1100;
+let lastNominatimRequestAt = 0;
+
+async function throttleNominatim(): Promise<void> {
+  const waitMs = NOMINATIM_MIN_INTERVAL_MS - (Date.now() - lastNominatimRequestAt);
+  if (waitMs > 0) {
+    await new Promise((resolve) => setTimeout(resolve, waitMs));
+  }
+  lastNominatimRequestAt = Date.now();
+}
 
 function cacheKey(coords: Coordinates, lang: AppLanguage): string {
   return `${coords.latitude.toFixed(3)},${coords.longitude.toFixed(3)},${lang}`;
@@ -38,6 +48,7 @@ export async function resolveStreetName(
   const existing = geocodeCache.get(key);
   if (existing) return existing;
   try {
+    await throttleNominatim();
     const url = `https://nominatim.openstreetmap.org/reverse?format=jsonv2&lat=${coords.latitude}&lon=${coords.longitude}&zoom=16&accept-language=${lang}`;
     const res = await fetch(url, {
       headers: { 'User-Agent': 'BesideApp/1.0' },
@@ -138,13 +149,24 @@ export async function enrichTimelineStreetNames(
         );
         if (snapped && snapped.length > entry.routePoints.length) {
           const baseFirst = entry.routePoints[0];
-          nextRoutePoints = snapped.map((coords) => ({
-            coordinates: coords,
-            timestamp: baseFirst.timestamp,
-            accuracyMeters: baseFirst.accuracyMeters,
-            confidence: baseFirst.confidence,
-            speedMps: baseFirst.speedMps,
-          }));
+          const baseLast = entry.routePoints[entry.routePoints.length - 1];
+          const startMs = Date.parse(baseFirst.timestamp);
+          const endMs = Date.parse(baseLast.timestamp);
+          const validSpan = Number.isFinite(startMs) && Number.isFinite(endMs) && endMs > startMs;
+          const denom = Math.max(1, snapped.length - 1);
+          nextRoutePoints = snapped.map((coords, idx) => {
+            const frac = idx / denom;
+            const ts = validSpan
+              ? new Date(startMs + Math.round((endMs - startMs) * frac)).toISOString()
+              : baseFirst.timestamp;
+            return {
+              coordinates: coords,
+              timestamp: ts,
+              accuracyMeters: baseFirst.accuracyMeters,
+              confidence: baseFirst.confidence,
+              speedMps: null,
+            };
+          });
         }
       }
 
@@ -225,13 +247,24 @@ export function reconstructPartnerTimeline(
 
     let totalMeters = 0;
     let speedSum = 0;
+    let speedCount = 0;
+    let maxSpanMeters = 0;
     for (let i = 1; i < pts.length; i++) {
       totalMeters += haversineDistanceMeters(
         { latitude: pts[i - 1].latitude, longitude: pts[i - 1].longitude },
         { latitude: pts[i].latitude, longitude: pts[i].longitude },
       );
-      speedSum += pts[i].speedMps || 0;
+      const fromStart = haversineDistanceMeters(firstCoords, {
+        latitude: pts[i].latitude,
+        longitude: pts[i].longitude,
+      });
+      if (fromStart > maxSpanMeters) maxSpanMeters = fromStart;
+      if (typeof pts[i].speedMps === 'number' && Number.isFinite(pts[i].speedMps) && pts[i].speedMps! >= 0) {
+        speedSum += pts[i].speedMps!;
+        speedCount += 1;
+      }
     }
+    const netDisplacementMeters = haversineDistanceMeters(firstCoords, lastCoords);
 
     const durationMin = Math.max(
       1,
@@ -243,8 +276,13 @@ export function reconstructPartnerTimeline(
       (p) => haversineDistanceMeters(p.coordinates, firstCoords) <= p.radiusMeters,
     );
 
-    if (totalMeters >= 150 && pts.length >= 2) {
-      const avgSpeed = pts.length > 1 ? speedSum / (pts.length - 1) : 0;
+    const isRealTrip =
+      pts.length >= 2 &&
+      totalMeters >= 150 &&
+      (netDisplacementMeters >= 80 || maxSpanMeters >= 150);
+
+    if (isRealTrip) {
+      const avgSpeed = speedCount > 0 ? speedSum / speedCount : 0;
       const mode = inferTransport(
         avgSpeed > 0 ? avgSpeed : totalMeters / Math.max(60, durationMin * 60),
       );

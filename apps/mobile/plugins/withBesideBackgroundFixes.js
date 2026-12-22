@@ -59,13 +59,16 @@ function applyNativeUpdates(androidRoot) {
   strings = style.test(strings) ? strings.replace(style, entry) : strings.replace('</resources>', `  ${entry}\n</resources>`);
   fs.writeFileSync(stringsFile, strings);
 
-  // The custom OTA loader uses versionName as its native runtime version.
+  // Keep build.gradle version/code aligned only when explicitly requested via BESIDE_SYNC_NATIVE_VERSION=1
+  // so OTA bumps in app.json do not accidentally break native runtimeVersion matching.
   const config = require('../app.json').expo;
-  const gradleFile = path.join(androidRoot, 'app/build.gradle');
-  const gradle = read(gradleFile)
-    .replace(/(versionCode\s+)\d+/, (_, prefix) => `${prefix}${config.android.versionCode}`)
-    .replace(/(versionName\s+)"[^"]+"/, (_, prefix) => `${prefix}"${config.version}"`);
-  fs.writeFileSync(gradleFile, gradle);
+  if (process.env.BESIDE_SYNC_NATIVE_VERSION === '1') {
+    const gradleFile = path.join(androidRoot, 'app/build.gradle');
+    const gradle = read(gradleFile)
+      .replace(/(versionCode\s+)\d+/, (_, prefix) => `${prefix}${config.android.versionCode}`)
+      .replace(/(versionName\s+)"[^"]+"/, (_, prefix) => `${prefix}"${config.version}"`);
+    fs.writeFileSync(gradleFile, gradle);
+  }
 }
 
 function withBesideBackgroundFixes(config) {

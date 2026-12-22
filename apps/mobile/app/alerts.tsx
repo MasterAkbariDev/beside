@@ -18,6 +18,7 @@ import { useAppStore } from '../src/stores/useAppStore';
 import { SurfaceCard } from '../src/components/SurfaceCard';
 import { SnappyPressable } from '../src/components/SnappyPressable';
 import { formatRelativeTime } from '../src/utils/format';
+import { useNow } from '../src/hooks/useNow';
 import { fontForLang, getTranslations, localizeSystemEventText } from '../src/i18n/translations';
 import { PairAlert } from '../src/types/domain';
 
@@ -36,6 +37,7 @@ export default function AlertsScreen() {
   const snoozeSafetyRequest = useAppStore((s) => s.snoozeSafetyRequest);
   const language = useAppStore((s) => s.language);
   const t = getTranslations(language);
+  const nowMs = useNow(15_000);
 
   const [filter, setFilter] = useState<AlertFilter>('all');
 
@@ -104,7 +106,7 @@ export default function AlertsScreen() {
         </Text>
       </View>
       <Text style={{ color: theme.colors.muted, fontSize: 11 }}>
-        {formatRelativeTime(alert.timestamp, Date.now(), language)}
+        {formatRelativeTime(alert.timestamp, nowMs, language)}
       </Text>
     </Pressable>
   );
@@ -133,7 +135,7 @@ export default function AlertsScreen() {
           {alert.title}
         </Text>
         <Text style={{ color: theme.colors.secondaryText, fontSize: 11 }}>
-          {formatRelativeTime(alert.timestamp, Date.now(), language)}
+          {formatRelativeTime(alert.timestamp, nowMs, language)}
         </Text>
       </View>
     </Pressable>
@@ -184,7 +186,7 @@ export default function AlertsScreen() {
           {alert.description}
         </Text>
         <Text style={{ color: theme.colors.muted, fontSize: 11, marginTop: 2 }}>
-          {formatRelativeTime(alert.timestamp, Date.now(), language)}
+          {formatRelativeTime(alert.timestamp, nowMs, language)}
         </Text>
       </View>
     </Pressable>

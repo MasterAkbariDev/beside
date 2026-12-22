@@ -8,10 +8,16 @@ export function speedMpsToKmh(speedMps: number | null | undefined): number {
 export function classifyMovementFromSpeed(
   speedMps: number | null | undefined,
 ): PartnerProfile['movementStatus'] {
-  if (speedMps === null || speedMps === undefined || speedMps < 0.5) {
-    return 'stationary';
+  if (
+    speedMps === null ||
+    speedMps === undefined ||
+    !Number.isFinite(speedMps) ||
+    speedMps < 0
+  ) {
+    return 'unknown';
   }
-  if (speedMps < 2.2) return 'walking';
+  if (speedMps < 0.6) return 'stationary';
+  if (speedMps < 2.4) return 'walking';
   if (speedMps < 4.5) return 'running';
   if (speedMps < 8.0) return 'cycling';
   return 'driving';

@@ -14,7 +14,7 @@ import { useAppStore } from '../../src/stores/useAppStore';
 import { SnappyPressable } from '../../src/components/SnappyPressable';
 import { SurfaceCard } from '../../src/components/SurfaceCard';
 import { UserAvatar } from '../../src/components/UserAvatar';
-import { formatDurationMinutes } from '../../src/utils/format';
+import { formatDurationMinutes, formatLocalDateKey } from '../../src/utils/format';
 import {
   fontForLang,
   getTranslations,
@@ -35,7 +35,7 @@ interface RealNightComparison {
   dateKey: string;
   dayShort: string;
   dateLabel: string;
-  score: number;
+  score: number | null;
   overlapMinutes: number;
   overlapLabel: string;
   bedDeltaMin: number;
@@ -43,30 +43,34 @@ interface RealNightComparison {
   partner: PersonNightTrack | null;
 }
 
-function parseHHmmToWindowMinutes(hhmm: string): number {
+function parseHHmmToWindowMinutes(hhmm: string): number | null {
   const parts = hhmm.split(':').map((x) => parseInt(x, 10));
   if (parts.length < 2 || Number.isNaN(parts[0]) || Number.isNaN(parts[1])) {
-    return 120; // default 00:00
+    return null;
   }
   const h = parts[0];
   const m = parts[1];
   // Window is 22:00 (0m) -> 09:00 (660m)
   if (h >= 22) return (h - 22) * 60 + m;
   if (h <= 12) return (h + 2) * 60 + m;
-  return 0;
+  return null;
 }
 
 function toTrack(rec: SleepSessionRecord | undefined, lang: 'en' | 'fa'): PersonNightTrack | null {
   if (!rec) return null;
-  const startMin = Math.max(0, Math.min(600, parseHHmmToWindowMinutes(rec.sleepStart)));
-  const dur = Math.max(30, rec.durationMinutes || 60);
-  const startPct = Math.round((startMin / 660) * 100);
-  const widthPct = Math.max(8, Math.min(100 - startPct, Math.round((dur / 660) * 100)));
+  const rawStart = parseHHmmToWindowMinutes(rec.sleepStart);
+  const startMin = rawStart === null ? 0 : Math.max(0, Math.min(600, rawStart));
+  const dur = Math.max(0, rec.durationMinutes || 0);
+  const startPct = rawStart === null ? 0 : Math.round((startMin / 660) * 100);
+  const widthPct =
+    rawStart === null || dur <= 0
+      ? 0
+      : Math.max(4, Math.min(100 - startPct, Math.round((dur / 660) * 100)));
   return {
-    durationMin: rec.durationMinutes,
-    durationLabel: formatDurationMinutes(rec.durationMinutes, lang),
+    durationMin: dur,
+    durationLabel: dur > 0 ? formatDurationMinutes(dur, lang) : '—',
     bed: rec.sleepStart || '—',
-    wake: rec.isOngoing ? (lang === 'fa' ? 'در خواب' : 'Sleeping') : rec.wakeTime || '—',
+    wake: rec.isOngoing ? (lang === 'fa' ? 'احتمالاً در خواب' : 'Est. sleeping') : rec.wakeTime || '—',
     isOngoing: rec.isOngoing,
     startPct,
     widthPct,
@@ -79,7 +83,7 @@ function ScoreRing({
   trackColor,
   textColor,
 }: {
-  score: number;
+  score: number | null;
   accent: string;
   trackColor: string;
   textColor: string;
@@ -88,7 +92,8 @@ function ScoreRing({
   const stroke = 7;
   const r = (size - stroke) / 2;
   const circ = 2 * Math.PI * r;
-  const offset = circ * (1 - Math.min(100, Math.max(0, score)) / 100);
+  const offset =
+    score === null ? circ : circ * (1 - Math.min(100, Math.max(0, score)) / 100);
 
   return (
     <View style={{ width: size, height: size, alignItems: 'center', justifyContent: 'center' }}>
@@ -117,7 +122,7 @@ function ScoreRing({
       </Svg>
       <View style={styles.ringCenter}>
         <Text style={{ color: textColor, fontSize: 22, fontWeight: '800' }}>
-          {score}
+          {score === null ? '—' : score}
         </Text>
         <Text style={{ color: accent, fontSize: 9, fontWeight: '700' }}>
           SYNC
@@ -152,29 +157,56 @@ export default function SleepTabScreen() {
       byDate.set(s.dateKey, bucket);
     }
 
-    // Include live ongoing sleep if detected on either device right now
-    const todayKey = new Date().toISOString().slice(0, 10);
-    if (partner.isLikelySleeping && !byDate.get(todayKey)?.partner) {
-      const startedMs = partner.sleepStartedAt ? Date.parse(partner.sleepStartedAt) : NaN;
-      const durMin = !Number.isNaN(startedMs)
-        ? Math.max(45, Math.round((Date.now() - startedMs) / 60000))
-        : 45;
-      const startDt = !Number.isNaN(startedMs) ? new Date(startedMs) : new Date(Date.now() - durMin * 60000);
+    // Include live ongoing estimated rest if reported with a valid ISO start timestamp.
+    const todayKey = formatLocalDateKey();
+    const buildLiveSession = (
+      id: string,
+      userId: string,
+      startedAtIso: string | undefined,
+    ): SleepSessionRecord | null => {
+      const startedMs = startedAtIso ? Date.parse(startedAtIso) : NaN;
+      if (!Number.isFinite(startedMs) || startedMs <= 0) return null;
+      const durMin = Math.max(0, Math.round((Date.now() - startedMs) / 60000));
+      const startDt = new Date(startedMs);
       const hh = String(startDt.getHours()).padStart(2, '0');
       const mm = String(startDt.getMinutes()).padStart(2, '0');
-      const bucket = byDate.get(todayKey) ?? {};
-      bucket.partner = {
-        id: `live-partner-${todayKey}`,
-        userId: partner.id,
+      return {
+        id,
+        userId,
         dateKey: todayKey,
         sleepStart: `${hh}:${mm}`,
         wakeTime: '',
+        sleepStartAt: startDt.toISOString(),
         durationMinutes: durMin,
         isOngoing: true,
-        confidenceNote: 'Live screen-off & stationary detection',
+        confidenceNote: 'Estimated from screen-off & stillness',
         updatedAt: new Date().toISOString(),
       };
-      byDate.set(todayKey, bucket);
+    };
+
+    if (partner.isLikelySleeping && !byDate.get(todayKey)?.partner) {
+      const livePartner = buildLiveSession(
+        `live-partner-${todayKey}`,
+        partner.id,
+        partner.sleepStartedAt,
+      );
+      if (livePartner) {
+        const bucket = byDate.get(todayKey) ?? {};
+        bucket.partner = livePartner;
+        byDate.set(todayKey, bucket);
+      }
+    }
+    if (trackingEnv?.isLikelySleeping && authUserId && !byDate.get(todayKey)?.self) {
+      const liveSelf = buildLiveSession(
+        `live-self-${todayKey}`,
+        authUserId,
+        trackingEnv.sleepStartedAt,
+      );
+      if (liveSelf) {
+        const bucket = byDate.get(todayKey) ?? {};
+        bucket.self = liveSelf;
+        byDate.set(todayKey, bucket);
+      }
     }
 
     const sortedKeys = Array.from(byDate.keys()).sort().slice(-7);
@@ -191,19 +223,17 @@ export default function SleepTabScreen() {
 
       let overlapMin = 0;
       let bedDeltaMin = 0;
-      let score = 80;
+      let score: number | null = null;
       if (selfTrack && partnerTrack) {
         const sStart = parseHHmmToWindowMinutes(selfTrack.bed);
-        const sEnd = sStart + selfTrack.durationMin;
         const pStart = parseHHmmToWindowMinutes(partnerTrack.bed);
-        const pEnd = pStart + partnerTrack.durationMin;
-        overlapMin = Math.max(0, Math.min(sEnd, pEnd) - Math.max(sStart, pStart));
-        bedDeltaMin = Math.abs(sStart - pStart);
-        score = Math.max(40, Math.min(99, Math.round(60 + (overlapMin / 480) * 40 - bedDeltaMin * 0.15)));
-      } else {
-        const single = selfTrack ?? partnerTrack;
-        overlapMin = single?.durationMin ?? 0;
-        score = single ? Math.min(95, Math.max(50, Math.round((single.durationMin / 480) * 100))) : 0;
+        if (sStart !== null && pStart !== null) {
+          const sEnd = sStart + selfTrack.durationMin;
+          const pEnd = pStart + partnerTrack.durationMin;
+          overlapMin = Math.max(0, Math.min(sEnd, pEnd) - Math.max(sStart, pStart));
+          bedDeltaMin = Math.abs(sStart - pStart);
+          score = Math.max(40, Math.min(99, Math.round(60 + (overlapMin / 480) * 40 - bedDeltaMin * 0.15)));
+        }
       }
 
       return {
@@ -218,11 +248,14 @@ export default function SleepTabScreen() {
         partner: partnerTrack,
       };
     });
-  }, [sleepSessions, authUserId, partner, language]);
+  }, [sleepSessions, authUserId, partner, trackingEnv, language]);
 
-  const [selectedIndex, setSelectedIndex] = useState(0);
-  const safeIdx = nights.length > 0 ? Math.min(selectedIndex, nights.length - 1) : 0;
-  const night = nights[safeIdx] ?? null;
+  const [selectedDateKey, setSelectedDateKey] = useState<string | null>(null);
+  const night =
+    (selectedDateKey ? nights.find((n) => n.dateKey === selectedDateKey) : undefined) ??
+    nights[nights.length - 1] ??
+    null;
+  const safeIdx = night ? nights.findIndex((n) => n.dateKey === night.dateKey) : 0;
   const hasRealSleepData = nights.length > 0;
 
   const partnerSleepingNow = Boolean(partner.isLikelySleeping);
@@ -376,7 +409,7 @@ export default function SleepTabScreen() {
               return (
                 <SnappyPressable
                   key={n.dateKey}
-                  onPress={() => setSelectedIndex(idx)}
+                  onPress={() => setSelectedDateKey(n.dateKey)}
                   style={[
                     styles.dayPillBtn,
                     {
@@ -405,7 +438,7 @@ export default function SleepTabScreen() {
                       fontWeight: '800',
                     }}
                   >
-                    {n.score}
+                    {n.score === null ? '—' : n.score}
                   </Text>
                 </SnappyPressable>
               );

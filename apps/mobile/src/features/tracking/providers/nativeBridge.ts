@@ -1,4 +1,5 @@
-import { Linking, NativeModules, PermissionsAndroid, Platform } from 'react-native';
+import { DeviceEventEmitter, Linking, NativeModules, PermissionsAndroid, Platform } from 'react-native';
+import appConfig from '../../../../app.json';
 import {
   NetworkType,
   TrackingAvailabilityStatus,
@@ -45,6 +46,14 @@ interface BesideNativeModuleShape {
   ) => Promise<NativeLocationReading>;
   startForegroundTracking: () => Promise<boolean>;
   stopForegroundTracking: () => Promise<boolean>;
+  isServiceRunning?: () => Promise<boolean>;
+  consumePendingNativeAlerts?: () => Promise<Array<{
+    id: string;
+    category: string;
+    title: string;
+    description: string;
+    timestamp: string;
+  }>>;
   configureBackgroundSync?: (
     serverBaseUrl: string,
     accessToken: string,
@@ -81,6 +90,22 @@ interface BesideNativeModuleShape {
   ) => Promise<{ ok: boolean; message: string }>;
   rollbackOtaBundle?: () => Promise<boolean>;
   restartApp?: () => Promise<boolean>;
+  downloadAndInstallApk?: (
+    downloadUrl: string,
+    version: string,
+    expectedSha256: string,
+    expectedSizeBytes: number,
+  ) => Promise<boolean>;
+  cancelApkDownload?: () => Promise<boolean>;
+  canRequestPackageInstalls?: () => Promise<boolean>;
+  openInstallPermissionSettings?: () => Promise<boolean>;
+  installApkAtPath?: (filePath: string) => Promise<{ ok: boolean; message: string }>;
+  getApkDownloadState?: () => Promise<ApkUpdateProgressEvent>;
+  showUpdateNotification?: (
+    version: string,
+    notes: string,
+    isForced: boolean,
+  ) => Promise<boolean>;
 }
 
 const nativeModule: BesideNativeModuleShape | undefined =
@@ -165,6 +190,33 @@ export async function startNativeForegroundTracking(): Promise<boolean> {
 export async function stopNativeForegroundTracking(): Promise<boolean> {
   if (!nativeModule) return false;
   return nativeModule.stopForegroundTracking();
+}
+
+export async function isNativeServiceRunning(): Promise<boolean> {
+  if (Platform.OS !== 'android' || !nativeModule?.isServiceRunning) return false;
+  try {
+    return Boolean(await nativeModule.isServiceRunning());
+  } catch {
+    return false;
+  }
+}
+
+export interface PendingNativeAlert {
+  id: string;
+  category: string;
+  title: string;
+  description: string;
+  timestamp: string;
+}
+
+export async function consumePendingNativeAlerts(): Promise<PendingNativeAlert[]> {
+  if (Platform.OS !== 'android' || !nativeModule?.consumePendingNativeAlerts) return [];
+  try {
+    const items = await nativeModule.consumePendingNativeAlerts();
+    return Array.isArray(items) ? items : [];
+  } catch {
+    return [];
+  }
 }
 
 export async function openDeviceAppSettings(): Promise<void> {
@@ -294,11 +346,14 @@ export interface NativeOtaStatus {
 }
 
 export async function getNativeOtaStatus(): Promise<NativeOtaStatus> {
+  const fallbackVer = appConfig.expo?.version ?? 'unknown';
+  const fallbackCode = appConfig.expo?.android?.versionCode ?? 0;
+  const fallbackRuntime = fallbackCode ? `${fallbackVer}-native.${fallbackCode}` : fallbackVer;
   if (Platform.OS !== 'android' || !nativeModule?.getOtaStatus) {
     return {
-      activeVersion: '1.0.0',
+      activeVersion: fallbackVer,
       pendingVersion: '',
-      runtimeVersion: '1.0.0',
+      runtimeVersion: fallbackRuntime,
       hasOtaBundle: false,
       lastError: '',
     };
@@ -307,9 +362,9 @@ export async function getNativeOtaStatus(): Promise<NativeOtaStatus> {
     return await nativeModule.getOtaStatus();
   } catch {
     return {
-      activeVersion: '1.0.0',
+      activeVersion: fallbackVer,
       pendingVersion: '',
-      runtimeVersion: '1.0.0',
+      runtimeVersion: fallbackRuntime,
       hasOtaBundle: false,
       lastError: '',
     };
@@ -371,4 +426,112 @@ export async function openUsageAccessSettings(): Promise<boolean> {
   } catch {
     return false;
   }
+}
+
+export type ApkUpdateState =
+  | 'idle'
+  | 'connecting'
+  | 'downloading'
+  | 'reconnecting'
+  | 'verifying'
+  | 'permission_required'
+  | 'installing'
+  | 'cancelled'
+  | 'error';
+
+export interface ApkUpdateProgressEvent {
+  state: ApkUpdateState;
+  downloadedBytes: number;
+  totalBytes: number;
+  speedBytesPerSec: number;
+  etaSeconds: number;
+  attempt: number;
+  message: string;
+  filePath: string;
+  version: string;
+}
+
+export async function startNativeApkUpdate(params: {
+  downloadUrl: string;
+  version: string;
+  expectedSha256?: string;
+  expectedSizeBytes?: number;
+}): Promise<boolean> {
+  if (Platform.OS !== 'android' || !nativeModule?.downloadAndInstallApk) return false;
+  return Boolean(
+    await nativeModule.downloadAndInstallApk(
+      params.downloadUrl,
+      params.version,
+      params.expectedSha256 ?? '',
+      params.expectedSizeBytes ?? 0,
+    ),
+  );
+}
+
+export async function cancelNativeApkUpdate(): Promise<void> {
+  if (Platform.OS !== 'android' || !nativeModule?.cancelApkDownload) return;
+  try {
+    await nativeModule.cancelApkDownload();
+  } catch {
+    // ignore
+  }
+}
+
+export async function canInstallUnknownApps(): Promise<boolean> {
+  if (Platform.OS !== 'android' || !nativeModule?.canRequestPackageInstalls) return false;
+  try {
+    return Boolean(await nativeModule.canRequestPackageInstalls());
+  } catch {
+    return false;
+  }
+}
+
+export async function openInstallUnknownAppsSettings(): Promise<boolean> {
+  if (Platform.OS !== 'android' || !nativeModule?.openInstallPermissionSettings) return false;
+  try {
+    return Boolean(await nativeModule.openInstallPermissionSettings());
+  } catch {
+    return false;
+  }
+}
+
+export async function installNativeApkAtPath(filePath: string): Promise<{ ok: boolean; message: string }> {
+  if (Platform.OS !== 'android' || !nativeModule?.installApkAtPath) {
+    return { ok: false, message: 'In-app APK install requires Android native build.' };
+  }
+  try {
+    return await nativeModule.installApkAtPath(filePath);
+  } catch (e) {
+    return { ok: false, message: e instanceof Error ? e.message : 'Failed to launch installer.' };
+  }
+}
+
+export async function getNativeApkDownloadState(): Promise<ApkUpdateProgressEvent | null> {
+  if (Platform.OS !== 'android' || !nativeModule?.getApkDownloadState) return null;
+  try {
+    return await nativeModule.getApkDownloadState();
+  } catch {
+    return null;
+  }
+}
+
+export async function showNativeUpdateNotification(
+  version: string,
+  notes: string,
+  isForced: boolean,
+): Promise<boolean> {
+  if (Platform.OS !== 'android' || !nativeModule?.showUpdateNotification) return false;
+  try {
+    return Boolean(await nativeModule.showUpdateNotification(version, notes, isForced));
+  } catch {
+    return false;
+  }
+}
+
+export function subscribeApkUpdateProgress(
+  listener: (event: ApkUpdateProgressEvent) => void,
+): () => void {
+  if (Platform.OS !== 'android') return () => {};
+  const sub = DeviceEventEmitter.addListener('BesideApkUpdateProgress', listener);
+  return () => sub.remove();
 }

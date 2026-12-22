@@ -42,12 +42,12 @@ class MainActivity : ReactActivity() {
   }
 
   override fun onDestroy() {
-    val shouldTerminateUiProcess = isFinishing && !isChangingConfigurations
+    val shouldTerminateUiProcess = !BuildConfig.DEBUG && isFinishing && !isChangingConfigurations
     super.onDestroy()
     if (shouldTerminateUiProcess) {
       // BesideLocationService runs in its own :tracking process and stays completely unaffected.
-      // Ending the UI process guarantees a clean cold start on next open (no gray screen,
-      // lower RAM usage, and immediate activation of any downloaded background JS update).
+      // Ending the UI process in release builds guarantees a clean cold start on next open
+      // (lower RAM usage and immediate activation of any downloaded background JS update).
       Process.killProcess(Process.myPid())
     }
   }

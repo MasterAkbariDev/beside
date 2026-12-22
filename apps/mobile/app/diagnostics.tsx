@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useEffect } from 'react';
 import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { useRouter } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -27,6 +27,13 @@ export default function DiagnosticsScreen() {
   const requestLocationPermissions = useAppStore(
     (s) => s.requestLocationPermissions,
   );
+  const refreshTrackingEnvironment = useAppStore(
+    (s) => s.refreshTrackingEnvironment,
+  );
+
+  useEffect(() => {
+    refreshTrackingEnvironment().catch(() => {});
+  }, [refreshTrackingEnvironment]);
 
   const statusMeta = formatTrackingStatus(selfTrackingStatus);
 

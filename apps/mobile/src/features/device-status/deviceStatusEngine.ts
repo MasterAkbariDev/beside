@@ -4,6 +4,10 @@ import {
   TrackingAvailabilityStatus,
 } from '../../types/domain';
 import { formatDurationMinutes, formatTrackingStatus } from '../../utils/format';
+import {
+  hasUsableLocation,
+  MOVEMENT_FRESH_MS,
+} from '../location-intelligence/quality';
 import { PARTNER_ONLINE_WINDOW_MS } from './timing';
 
 export interface PartnerContextEstimate {
@@ -61,23 +65,32 @@ export function estimatePartnerContext(
     };
   }
 
-  // Prefer actual OS-reported phone interaction timestamp over location sync timestamp
-  const phoneActivitySource = partner.lastPhoneActivityAt || partner.lastUpdatedAt;
+  // Prefer actual OS-reported phone interaction timestamp; never treat location sync as phone activity.
+  const phoneActivityMs = partner.lastPhoneActivityAt
+    ? Date.parse(partner.lastPhoneActivityAt)
+    : NaN;
+  const hasPhoneActivityTs = Number.isFinite(phoneActivityMs);
   const computedIdleMin =
     phoneIdleMinutes ??
     (partner.isPhoneActive
       ? 0
-      : phoneActivitySource
-        ? Math.max(0, Math.round((Date.now() - Date.parse(phoneActivitySource)) / 60000))
+      : hasPhoneActivityTs
+        ? Math.max(0, Math.round((Date.now() - phoneActivityMs) / 60000))
         : 0);
 
   const activeApp = partner.currentAppName?.trim() || '';
+  const locTs = partner.location.timestamp ? Date.parse(partner.location.timestamp) : NaN;
+  const hasFreshMovementEvidence =
+    hasUsableLocation(partner.location) &&
+    Number.isFinite(locTs) &&
+    Date.now() - locTs <= MOVEMENT_FRESH_MS;
 
   if (
-    partner.movementStatus === 'driving' ||
-    partner.movementStatus === 'cycling' ||
-    partner.movementStatus === 'running' ||
-    partner.movementStatus === 'walking'
+    hasFreshMovementEvidence &&
+    (partner.movementStatus === 'driving' ||
+      partner.movementStatus === 'cycling' ||
+      partner.movementStatus === 'running' ||
+      partner.movementStatus === 'walking')
   ) {
     return {
       label:
@@ -99,18 +112,22 @@ export function estimatePartnerContext(
     };
   }
 
-  // Real sleep detection: either explicitly detected by partner's device service OR phone screen off >= 45m at night
+  // Estimated sleep: explicit device signal OR night-window inactivity with real idle evidence.
   const isNightWindow = hourOfDay >= 22 || hourOfDay < 8;
+  const hasIdleEvidence = phoneIdleMinutes !== undefined || hasPhoneActivityTs;
   const isLikelySleeping = !activeApp && (
     Boolean(partner.isLikelySleeping) ||
-    (!partner.isPhoneActive && isNightWindow && computedIdleMin >= 45)
+    (!partner.isPhoneActive && isNightWindow && hasIdleEvidence && computedIdleMin >= 45)
   );
 
   if (isLikelySleeping) {
-    const sleepDurationMin = partner.sleepStartedAt
-      ? Math.max(computedIdleMin, Math.round((Date.now() - Date.parse(partner.sleepStartedAt)) / 60000))
+    const sleepStartMs = partner.sleepStartedAt ? Date.parse(partner.sleepStartedAt) : NaN;
+    const sleepDurationMin = Number.isFinite(sleepStartMs)
+      ? Math.max(computedIdleMin, Math.round((Date.now() - sleepStartMs) / 60000))
       : computedIdleMin;
-    const durText = formatDurationMinutes(Math.max(1, sleepDurationMin), lang);
+    const durText = sleepDurationMin > 0
+      ? formatDurationMinutes(sleepDurationMin, lang)
+      : '';
     const placeSuffix = partner.currentPlaceName
       ? isFa
         ? ` • در ${partner.currentPlaceName}`
@@ -118,9 +135,13 @@ export function estimatePartnerContext(
       : '';
     return {
       label: isFa ? `احتمالاً در خواب${placeSuffix}` : `Likely Sleeping${placeSuffix}`,
-      detail: isFa
-        ? `صفحه گوشی خاموش و بدون حرکت برای ${durText}`
-        : `Phone screen off & stationary for ${durText}`,
+      detail: durText
+        ? isFa
+          ? `برآورد از خاموش بودن صفحه برای ${durText}`
+          : `Estimated from screen-off & inactivity (${durText})`
+        : isFa
+          ? 'برآورد از خاموش بودن صفحه و عدم فعالیت'
+          : 'Estimated from screen-off & inactivity',
       kind: 'sleeping',
     };
   }

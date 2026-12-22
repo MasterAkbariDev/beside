@@ -1,0 +1,77 @@
+:root,
+[data-theme='dark'] {
+  --bg-canvas: #16131f;
+  --bg-sidebar: #1f1b2c;
+  --bg-card: #242032;
+  --bg-elevated: #2a253b;
+  --bg-hover: #2e293e;
+  --bg-input: #14111d;
+  --bg-glass: rgba(36, 32, 50, 0.78);
+  --border: #3e3754;
+  --border-subtle: rgba(62, 55, 84, 0.55);
+
+  --accent-rose: #f08a9d;
+  --accent-rose-hover: #f59fad;
+  --accent-rose-soft: rgba(240, 138, 157, 0.14);
+  --accent-mint: #72d6b0;
+  --accent-mint-soft: rgba(114, 214, 176, 0.14);
+  --accent-champagne: #f0c987;
+  --accent-champagne-soft: rgba(240, 201, 135, 0.14);
+  --accent-sky: #8dbae8;
+  --accent-sky-soft: rgba(141, 186, 232, 0.14);
+  --accent-danger: #e87c88;
+  --accent-danger-soft: rgba(232, 124, 136, 0.16);
+
+  --text-primary: #f6f2f4;
+  --text-secondary: #b9afc2;
+  --text-muted: #8a7e96;
+  --text-on-accent: #16131f;
+
+  --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.35);
+  --shadow-md: 0 8px 28px rgba(0, 0, 0, 0.38);
+  --shadow-lg: 0 20px 56px rgba(0, 0, 0, 0.52);
+
+  --radius-sm: 8px;
+  --radius-md: 12px;
+  --radius-lg: 16px;
+  --radius-xl: 20px;
+
+  --font-sans: 'Inter', system-ui, -apple-system, BlinkMacSystemFont, sans-serif;
+  --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
+
+  --sidebar-width: 248px;
+  --topbar-height: 60px;
+}
+
+[data-theme='light'] {
+  --bg-canvas: #f8f5f7;
+  --bg-sidebar: #ffffff;
+  --bg-card: #ffffff;
+  --bg-elevated: #f3eef3;
+  --bg-hover: #eee7ef;
+  --bg-input: #f8f5f8;
+  --bg-glass: rgba(255, 255, 255, 0.85);
+  --border: #e1d8e6;
+  --border-subtle: rgba(225, 216, 230, 0.7);
+
+  --accent-rose: #d95772;
+  --accent-rose-hover: #c94662;
+  --accent-rose-soft: rgba(217, 87, 114, 0.11);
+  --accent-mint: #1d9a6c;
+  --accent-mint-soft: rgba(29, 154, 108, 0.11);
+  --accent-champagne: #b57b1b;
+  --accent-champagne-soft: rgba(181, 123, 27, 0.11);
+  --accent-sky: #2d6eb3;
+  --accent-sky-soft: rgba(45, 110, 179, 0.11);
+  --accent-danger: #c63b4b;
+  --accent-danger-soft: rgba(198, 59, 75, 0.11);
+
+  --text-primary: #1f1926;
+  --text-secondary: #5a4f66;
+  --text-muted: #847791;
+  --text-on-accent: #ffffff;
+
+  --shadow-sm: 0 1px 3px rgba(31, 25, 38, 0.06);
+  --shadow-md: 0 8px 24px rgba(31, 25, 38, 0.08);
+  --shadow-lg: 0 18px 46px rgba(31, 25, 38, 0.14);
+}

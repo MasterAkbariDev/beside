@@ -2,7 +2,7 @@ import React, { useCallback, useEffect, useState } from 'react';
 import { ActivityIndicator, AppState, StyleSheet, View } from 'react-native';
 import { GestureHandlerRootView } from 'react-native-gesture-handler';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { Stack } from 'expo-router';
+import { Stack, usePathname } from 'expo-router';
 import { StatusBar } from 'expo-status-bar';
 import {
   useFonts,
@@ -54,6 +54,7 @@ function RootNavigator() {
   const checkForUpdates = useAppStore((s) => s.checkForUpdates);
   const [showSplash, setShowSplash] = useState(true);
   const [dismissedApkVersion, setDismissedApkVersion] = useState('');
+  const pathname = usePathname();
   const finishSplash = useCallback(() => setShowSplash(false), []);
 
   useEffect(() => {
@@ -76,6 +77,7 @@ function RootNavigator() {
       checkForUpdates().catch(() => {});
 
       // 2. Silently download small JS improvements in the background; applies automatically on next launch
+      if (!serverBaseUrl) return;
       try {
         const status = await getNativeOtaStatus();
         const latest = await apiGetOtaLatest(serverBaseUrl, status.runtimeVersion);
@@ -83,13 +85,15 @@ function RootNavigator() {
           latest.hasUpdate &&
           latest.version &&
           latest.bundleUrl &&
+          latest.sha256 &&
+          latest.sha256.trim().length === 64 &&
           latest.version !== status.activeVersion
         ) {
           await downloadAndApplyNativeOta(
             latest.bundleUrl,
             latest.version,
             latest.runtimeVersion,
-            latest.sha256 ?? '',
+            latest.sha256.trim(),
           );
         }
       } catch {
@@ -106,8 +110,62 @@ function RootNavigator() {
     return () => sub.remove();
   }, [serverBaseUrl, checkForUpdates]);
 
+  // Global SSE channel for instant app_update notifications (works even when logged out or unpaired).
   useEffect(() => {
-    if (!isAuthenticated || !authAccessToken) return;
+    if (!serverBaseUrl) return;
+    let xhr: XMLHttpRequest | null = null;
+    let lastIndex = 0;
+    let pendingLine = '';
+    let closed = false;
+    let reconnect: ReturnType<typeof setTimeout> | undefined;
+    const connectUpdates = () => {
+      if (closed || AppState.currentState !== 'active' || xhr) return;
+      xhr = new XMLHttpRequest();
+      lastIndex = 0;
+      pendingLine = '';
+      xhr.open('GET', `${serverBaseUrl}/v1/events/updates`, true);
+      xhr.setRequestHeader('Accept', 'text/event-stream');
+      xhr.onprogress = () => {
+        if (!xhr) return;
+        const chunk = xhr.responseText.slice(lastIndex);
+        lastIndex = xhr.responseText.length;
+        const lines = (pendingLine + chunk).split('\n');
+        pendingLine = lines.pop() ?? '';
+        for (const line of lines) {
+          if (line.startsWith('data: ')) {
+            handleSseEvent(line.slice(6).trim());
+          }
+        }
+      };
+      xhr.onloadend = () => {
+        xhr = null;
+        if (!closed && AppState.currentState === 'active') {
+          reconnect = setTimeout(connectUpdates, 8000);
+        }
+      };
+      xhr.send();
+    };
+    connectUpdates();
+    const appSub = AppState.addEventListener('change', (next) => {
+      if (next === 'active') {
+        connectUpdates();
+      } else {
+        if (reconnect) clearTimeout(reconnect);
+        const stream = xhr;
+        xhr = null;
+        if (stream) { stream.onloadend = null; stream.abort(); }
+      }
+    });
+    return () => {
+      closed = true;
+      appSub.remove();
+      if (reconnect) clearTimeout(reconnect);
+      xhr?.abort();
+    };
+  }, [serverBaseUrl, handleSseEvent]);
+
+  useEffect(() => {
+    if (!isAuthenticated || !authAccessToken || !serverBaseUrl) return;
     // Keep the live stream open only while the UI is active.
     let xhr: XMLHttpRequest | null = null;
     let lastIndex = 0;
@@ -229,6 +287,7 @@ function RootNavigator() {
       )}
       <AppUpdateModal
         visible={
+          pathname !== '/updates' &&
           Boolean(updateInfo.updateAvailable) &&
           (updateInfo.isForced || dismissedApkVersion !== updateInfo.latestVersion)
         }
@@ -236,6 +295,7 @@ function RootNavigator() {
         currentVersion={updateInfo.currentVersion}
         releaseNotes={updateInfo.releaseNotes}
         downloadUrl={updateInfo.downloadUrl}
+        sizeBytes={updateInfo.sizeBytes}
         isForced={updateInfo.isForced}
         onDismiss={() => setDismissedApkVersion(updateInfo.latestVersion)}
       />
