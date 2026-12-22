@@ -31,7 +31,12 @@
 **/*.apk
 **/*.zip
 
-# Local tooling
+# Local tooling & private files
 **/.DS_Store
 **/npm-debug.log*
 /apps/mobile/AGENTS.md
+/AGENTS.md
+/.agents/
+/AUTONOMOUS_REPAIR_PROMPT.txt
+/docs/engineering-health.md
+*.rar
