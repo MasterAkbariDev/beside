@@ -177,7 +177,7 @@ class BesideLocationService : Service() {
       }
       .build()
       .apply {
-        flags = flags or android.app.Notification.FLAG_NO_CLEAR or android.app.Notification.FLAG_ONGOING_EVENT
+        this.flags = this.flags or android.app.Notification.FLAG_NO_CLEAR or android.app.Notification.FLAG_ONGOING_EVENT
       }
 
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {

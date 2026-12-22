@@ -837,7 +837,7 @@ object BesideBackgroundPrefs {
       }
 
       val built = builder.build().apply {
-        flags = flags or android.app.Notification.FLAG_NO_CLEAR or android.app.Notification.FLAG_ONGOING_EVENT
+        this.flags = this.flags or android.app.Notification.FLAG_NO_CLEAR or android.app.Notification.FLAG_ONGOING_EVENT
       }
       manager.notify(PERSISTENT_NOTIF_ID, built)
     } catch (_: Exception) {
