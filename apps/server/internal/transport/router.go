@@ -1108,7 +1108,9 @@ func (s *Server) handleListMessages(w http.ResponseWriter, r *http.Request, uid 
 		writeJSON(w, http.StatusForbidden, map[string]string{"error": "not paired"})
 		return
 	}
-	rows, err := s.DB.Query(`SELECT id, sender_id, text, created_at FROM messages WHERE pair_id = ? ORDER BY created_at ASC LIMIT 200`, pairID)
+	rows, err := s.DB.Query(`SELECT id, sender_id, text, created_at FROM (
+		SELECT id, sender_id, text, created_at FROM messages WHERE pair_id = ? ORDER BY created_at DESC LIMIT 200
+	) ORDER BY created_at ASC`, pairID)
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "query failed"})
 		return

@@ -303,59 +303,87 @@ class BesideMapWidget : AppWidgetProvider() {
     @Volatile private var lastFetchKey = ""
 
     private fun tileFile(context: Context): File =
-      File(context.applicationContext.filesDir, "widget_map_cache_v3_twilight.png")
+      File(context.applicationContext.filesDir, "widget_map_cache_v4_twilight.png")
 
     /**
-     * Remaps standard OSM light tiles directly into Beside's Midnight Twilight Rose palette:
-     * land -> #1D1829, buildings -> #272138, water -> #19334F, parks -> #1C3833,
-     * major roads -> #C86E82 / #F08A9D, minor streets -> #3B3350, labels -> #B8ACC8.
+     * Smooth, anti-aliasing-preserving Midnight Twilight Rose palette transform.
+     * Keeps street names, POIs, and labels razor-sharp by smoothly inverting neutral
+     * dark ink pixels into soft crisp pearl (#F2EBF6) instead of hard binary cutoffs.
      */
     private fun transformToTwilightRose(src: Bitmap): Bitmap {
       val w = src.width
       val h = src.height
       val pixels = IntArray(w * h)
       src.getPixels(pixels, 0, w, 0, 0, w, h)
+
+      fun lerp(a: Int, b: Int, t: Float): Int =
+        (a + (b - a) * t).roundToInt().coerceIn(0, 255)
+
       for (i in pixels.indices) {
         val c = pixels[i]
         val r = (c shr 16) and 0xFF
         val g = (c shr 8) and 0xFF
         val b = c and 0xFF
-        val lum = (r * 299 + g * 587 + b * 114) / 1000
-        val out = when {
-          // Deep blue water bodies & rivers
-          b > r + 16 && b > g + 4 -> {
-            Color.rgb(25, 51, 79)
+        val maxC = maxOf(r, g, b)
+        val minC = minOf(r, g, b)
+        val sat = maxC - minC
+        val lum = (r * 0.299f + g * 0.587f + b * 0.114f) / 255f
+
+        var outR: Int
+        var outG: Int
+        var outB: Int
+
+        when {
+          // Chromatic water (blue-dominant)
+          b > r + 14 && b > g + 3 && sat > 14 -> {
+            val t = ((b - r - 14) / 40f).coerceIn(0f, 1f)
+            outR = lerp(31, 24, t)
+            outG = lerp(26, 56, t)
+            outB = lerp(45, 88, t)
           }
-          // Parks, gardens, forests (green-tinted)
-          g > r + 8 && g > b + 6 && lum > 130 -> {
-            Color.rgb(28, 56, 51)
+          // Chromatic parks / greenery (green-dominant)
+          g > r + 7 && g > b + 5 && sat > 12 -> {
+            val t = ((g - r - 7) / 36f).coerceIn(0f, 1f)
+            outR = lerp(30, 27, t)
+            outG = lerp(25, 62, t)
+            outB = lerp(43, 53, t)
           }
-          // Major highways / primary roads (warm orange, yellow, or pink OSM fills)
-          (r > 195 && g > 105 && r - b > 35) || (r > 215 && b in 120..205 && r - g > 25) -> {
-            if (lum > 195) Color.rgb(214, 118, 138) else Color.rgb(126, 71, 92)
+          // Chromatic major roads / highways (warm orange, yellow, or pink OSM fills)
+          (r > 180 && r - b > 30 && sat > 24) -> {
+            val t = ((r - b - 30) / 80f).coerceIn(0f, 1f)
+            outR = lerp(82, 224, t)
+            outG = lerp(52, 126, t)
+            outB = lerp(74, 148, t)
           }
-          // Pure white / bright cream local streets
-          lum >= 242 && abs(r - g) < 12 && abs(g - b) < 12 -> {
-            Color.rgb(59, 51, 80)
-          }
-          // Secondary roads / road casings
-          lum in 226..241 && abs(r - g) < 14 -> {
-            Color.rgb(44, 38, 60)
-          }
-          // Buildings
-          lum in 195..225 && abs(r - g) < 14 -> {
-            Color.rgb(38, 32, 53)
-          }
-          // Street names & dark labels
-          lum < 115 -> {
-            Color.rgb(168, 155, 184)
-          }
-          // Default land mass
+          // Neutral land, buildings, streets, AND anti-aliased text labels
           else -> {
-            Color.rgb(29, 24, 41)
+            when {
+              // Very light minor roads (#FFFFFF) -> subtle elevated plum street line
+              lum >= 0.945f -> {
+                val t = ((lum - 0.945f) / 0.055f).coerceIn(0f, 1f)
+                outR = lerp(30, 62, t)
+                outG = lerp(25, 53, t)
+                outB = lerp(42, 82, t)
+              }
+              // Land & buildings (mid-high light grays 0.72..0.945)
+              lum >= 0.72f -> {
+                val t = ((0.945f - lum) / 0.225f).coerceIn(0f, 1f)
+                outR = lerp(29, 46, t)
+                outG = lerp(24, 39, t)
+                outB = lerp(41, 63, t)
+              }
+              // Dark anti-aliased street names, POIs, & crisp label strokes (smooth boost!)
+              else -> {
+                val ink = ((0.72f - lum) / 0.56f).coerceIn(0f, 1f)
+                val crisp = Math.pow(ink.toDouble(), 0.78).toFloat()
+                outR = lerp(42, 245, crisp)
+                outG = lerp(36, 237, crisp)
+                outB = lerp(58, 248, crisp)
+              }
+            }
           }
         }
-        pixels[i] = (0xFF shl 24) or (out and 0x00FFFFFF)
+        pixels[i] = (0xFF shl 24) or (outR shl 16) or (outG shl 8) or outB
       }
       val dst = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
       dst.setPixels(pixels, 0, w, 0, 0, w, h)
@@ -432,8 +460,8 @@ class BesideMapWidget : AppWidgetProvider() {
             return@Thread
           }
 
-          val outW = 540
-          val outH = 380
+          val outW = 680
+          val outH = 480
           val centerX = (256.0 + (xFloat - xTile) * 256.0).toFloat()
           val centerY = (256.0 + (yFloat - yTile) * 256.0).toFloat()
           val srcLeft = (centerX - outW / 2f).roundToInt().coerceIn(0, 768 - outW)
@@ -503,7 +531,7 @@ class BesideMapWidget : AppWidgetProvider() {
           val textY = py - (fm.ascent + fm.descent) / 2f
           canvas.drawText(initials, px, textY, txtPaint)
 
-          val tmp = File(context.applicationContext.filesDir, "widget_map_cache_v3.tmp")
+          val tmp = File(context.applicationContext.filesDir, "widget_map_cache_v4.tmp")
           FileOutputStream(tmp).use { fos ->
             mapLayer.compress(Bitmap.CompressFormat.PNG, 92, fos)
             fos.fd.sync()
@@ -632,7 +660,14 @@ class BesideChatWidget : AppWidgetProvider() {
         if (isOnline) R.drawable.bg_widget_dot_online else R.drawable.bg_widget_dot_offline
       )
 
-      val msgs = bundle.optJSONArray("messages") ?: JSONArray()
+      val rawMsgs = bundle.optJSONArray("messages") ?: JSONArray()
+      val msgList = mutableListOf<JSONObject>()
+      for (i in 0 until rawMsgs.length()) {
+        rawMsgs.optJSONObject(i)?.let { msgList.add(it) }
+      }
+      // Guarantee chronological order (oldest -> newest) so the bottom slot is ALWAYS the latest message.
+      msgList.sortBy { parseWidgetIsoMs(it.optString("timestamp", "")) }
+
       val inRows = intArrayOf(R.id.chat_s1_in, R.id.chat_s2_in, R.id.chat_s3_in, R.id.chat_s4_in)
       val inTexts = intArrayOf(R.id.chat_s1_in_text, R.id.chat_s2_in_text, R.id.chat_s3_in_text, R.id.chat_s4_in_text)
       val inTimes = intArrayOf(R.id.chat_s1_in_time, R.id.chat_s2_in_time, R.id.chat_s3_in_time, R.id.chat_s4_in_time)
@@ -642,10 +677,9 @@ class BesideChatWidget : AppWidgetProvider() {
 
       val (_, minH) = getWidgetBounds(mgr, id)
       val isLarge = minH >= 200
-      views.setViewVisibility(R.id.chat_widget_today, if (isLarge && msgs.length() > 0) View.VISIBLE else View.GONE)
-      views.setViewVisibility(R.id.chat_widget_reply_bar, if (isLarge) View.VISIBLE else View.GONE)
+      views.setViewVisibility(R.id.chat_widget_today, if (isLarge && msgList.isNotEmpty()) View.VISIBLE else View.GONE)
 
-      if (msgs.length() == 0) {
+      if (msgList.isEmpty()) {
         views.setViewVisibility(R.id.chat_widget_empty, View.VISIBLE)
         for (i in 0..3) {
           views.setViewVisibility(inRows[i], View.GONE)
@@ -655,15 +689,14 @@ class BesideChatWidget : AppWidgetProvider() {
         views.setViewVisibility(R.id.chat_widget_empty, View.GONE)
         val maxShown = when {
           minH < 115 -> 1
-          minH < 165 -> 2
-          minH < 215 -> 3
+          minH < 155 -> 2
+          minH < 205 -> 3
           else -> 4
         }
-        val start = (msgs.length() - maxShown).coerceAtLeast(0)
+        val shown = msgList.takeLast(maxShown)
         for (slot in 0..3) {
-          val idx = start + slot
-          if (slot < maxShown && idx < msgs.length()) {
-            val m = msgs.optJSONObject(idx) ?: JSONObject()
+          if (slot < shown.size) {
+            val m = shown[slot]
             val sender = m.optString("sender", "")
             val isSelf = if (m.has("isSelf")) m.optBoolean("isSelf", false)
             else (selfName.isNotBlank() && sender == selfName)

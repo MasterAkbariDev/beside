@@ -285,6 +285,8 @@ function updateTogetherAndWidget() {
   const pHasLoc = hasUsableLocation(st.partner.location);
   const recentMsgs = st.partnerMessages
     .filter((m) => m.sender !== 'system' && m.kind !== 'system')
+    .slice()
+    .sort((a, b) => (Date.parse(a.timestamp) || 0) - (Date.parse(b.timestamp) || 0))
     .slice(-5)
     .map((m) => ({
       id: m.id,

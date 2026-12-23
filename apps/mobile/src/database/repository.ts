@@ -157,7 +157,9 @@ export async function listPartnerMessages(
   db: SqliteExecutor,
 ): Promise<PartnerMessage[]> {
   const rows = await db.getAllAsync<PartnerMessageRow>(
-    'SELECT * FROM partner_messages ORDER BY timestamp ASC LIMIT 200;',
+    `SELECT * FROM (
+       SELECT * FROM partner_messages ORDER BY timestamp DESC LIMIT 200
+     ) ORDER BY timestamp ASC;`,
   );
   return rows.map((r) => ({
     id: r.id,

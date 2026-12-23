@@ -86,18 +86,19 @@ export default function FancyNoteScreen() {
   const [undoStack, setUndoStack] = useState<string[]>([]);
   const [redoStack, setRedoStack] = useState<string[]>([]);
   const [stampCount, setStampCount] = useState(0);
+  const [composingReply, setComposingReply] = useState(false);
   const [saving, setSaving] = useState(false);
   const [savedMsg, setSavedMsg] = useState<string | null>(null);
   const [keyboardVisible, setKeyboardVisible] = useState(false);
 
   useEffect(() => {
-    if (stickyNote) {
+    if (stickyNote && !composingReply) {
       setText(stickyNote.text ?? '');
       if (stickyNote.fontStyle) setFontStyle(stickyNote.fontStyle);
       if (stickyNote.themeColor) setThemeColor(stickyNote.themeColor);
       if (stickyNote.drawingJson !== undefined) setDrawingJson(stickyNote.drawingJson ?? '');
     }
-  }, [stickyNote?.updatedAt]);
+  }, [stickyNote?.updatedAt, composingReply]);
 
   useEffect(() => {
     const showEvt = Platform.OS === 'ios' ? 'keyboardWillShow' : 'keyboardDidShow';
@@ -114,17 +115,34 @@ export default function FancyNoteScreen() {
   const activeColor = getNoteColor(themeColor);
   const strokesCount = parseDrawingJson(drawingJson).length;
 
-  const isFromSelf = !stickyNote?.updatedBy || !authUserId || stickyNote.updatedBy === authUserId;
+  // Only treat as self-authored when updatedBy explicitly matches your user ID (or you started a fresh note).
+  const isViewingPartnerNote = Boolean(
+    !composingReply &&
+      stickyNote?.updatedBy &&
+      authUserId &&
+      stickyNote.updatedBy !== authUserId &&
+      (stickyNote.text?.trim() || stickyNote.drawingJson),
+  );
+  const isFromSelf = !isViewingPartnerNote;
   const authorLabel = isFromSelf
     ? isFa
       ? 'یادداشت شما'
       : 'YOU WROTE'
     : isFa
-      ? `از ${partner.name}`
+      ? `♥ از ${partner.name}`
       : `♥ FROM ${partner.name.toUpperCase().slice(0, 12)}`;
   const authorInitial = isFromSelf
     ? selfProfile.initials || (selfProfile.name || 'Y').slice(0, 1).toUpperCase()
     : partner.initials || (partner.name || 'P').slice(0, 1).toUpperCase();
+
+  const startMyNewNote = () => {
+    setComposingReply(true);
+    setText('');
+    setDrawingJson('');
+    setUndoStack([]);
+    setRedoStack([]);
+    setThemeColor('ocean');
+  };
 
   const handleCommitStroke = (prevJson: string, _nextJson: string) => {
     setUndoStack((prev) => [...prev.slice(-29), prevJson]);
@@ -178,6 +196,7 @@ export default function FancyNoteScreen() {
         drawingJson,
       );
       if (saved) {
+        setComposingReply(false);
         setCoupleHubData({ stickyNote: saved });
         setSavedMsg(isFa ? 'ذخیره و روی ویجت ارسال شد!' : 'Saved & updated on widget!');
         setTimeout(() => setSavedMsg(null), 2400);
@@ -242,18 +261,30 @@ export default function FancyNoteScreen() {
           )}
         </SnappyPressable>
 
-        <SnappyPressable
-          onPress={onSave}
-          style={[
-            styles.savePill,
-            { backgroundColor: theme.colors.primaryAccent, opacity: saving ? 0.7 : 1 },
-          ]}
-        >
-          <Check size={15} color="#13111C" />
-          <Text style={{ color: '#13111C', fontWeight: '800', fontSize: 13 }}>
-            {saving ? '…' : isFa ? 'ذخیره' : 'Save'}
-          </Text>
-        </SnappyPressable>
+        {isViewingPartnerNote ? (
+          <SnappyPressable
+            onPress={startMyNewNote}
+            style={[styles.savePill, { backgroundColor: theme.colors.secondaryAccent }]}
+          >
+            <PenTool size={14} color="#13111C" />
+            <Text style={{ color: '#13111C', fontWeight: '800', fontSize: 12.5 }}>
+              {isFa ? 'یادداشت جدید من' : 'My Note'}
+            </Text>
+          </SnappyPressable>
+        ) : (
+          <SnappyPressable
+            onPress={onSave}
+            style={[
+              styles.savePill,
+              { backgroundColor: theme.colors.primaryAccent, opacity: saving ? 0.7 : 1 },
+            ]}
+          >
+            <Check size={15} color="#13111C" />
+            <Text style={{ color: '#13111C', fontWeight: '800', fontSize: 13 }}>
+              {saving ? '…' : isFa ? 'ذخیره' : 'Save'}
+            </Text>
+          </SnappyPressable>
+        )}
       </View>
 
       {/* ONE Unified Spacious Keepsake Card — Draw on top + Write underneath */}
@@ -302,20 +333,31 @@ export default function FancyNoteScreen() {
           </Text>
         </View>
 
-        {/* Large interactive drawing canvas */}
-        <DrawingCanvas
-          value={drawingJson}
-          onChange={setDrawingJson}
-          onCommit={handleCommitStroke}
-          tool={tool}
-          color={brushColor}
-          brushSize={brushSize}
-          dotColor={themeColor === 'cream' ? 'rgba(47,36,26,0.12)' : 'rgba(255,255,255,0.08)'}
-          mutedColor={activeColor.accent + '88'}
-          placeholder={isFa ? 'اینجا آزادانه نقاشی بکش…' : 'Sketch freely here…'}
-          showDots
+        {/* Large interactive drawing canvas (read-only when viewing partner's note) */}
+        <View
+          pointerEvents={isViewingPartnerNote ? 'none' : 'auto'}
           style={styles.canvasArea}
-        />
+        >
+          <DrawingCanvas
+            value={drawingJson}
+            onChange={setDrawingJson}
+            onCommit={handleCommitStroke}
+            tool={tool}
+            color={brushColor}
+            brushSize={brushSize}
+            dotColor={themeColor === 'cream' ? 'rgba(47,36,26,0.12)' : 'rgba(255,255,255,0.08)'}
+            mutedColor={activeColor.accent + '88'}
+            placeholder={
+              isViewingPartnerNote
+                ? ''
+                : isFa
+                  ? 'اینجا آزادانه نقاشی بکش…'
+                  : 'Sketch freely here…'
+            }
+            showDots={!isViewingPartnerNote}
+            style={styles.canvasArea}
+          />
+        </View>
 
         {/* Subtle paper divider */}
         <View style={[styles.cardDivider, { backgroundColor: activeColor.accent + '28' }]} />
@@ -324,12 +366,15 @@ export default function FancyNoteScreen() {
         <TextInput
           value={text}
           onChangeText={setText}
+          editable={!isViewingPartnerNote}
           multiline
           maxLength={280}
           placeholder={
-            isFa
-              ? 'یه پیام کوتاه زیر نقاشیت بنویس…'
-              : 'Write a note under your drawing…'
+            isViewingPartnerNote
+              ? ''
+              : isFa
+                ? 'یه پیام کوتاه زیر نقاشیت بنویس…'
+                : 'Write a note under your drawing…'
           }
           placeholderTextColor={activeColor.accent + '88'}
           style={[
@@ -346,8 +391,8 @@ export default function FancyNoteScreen() {
         />
       </View>
 
-      {/* Compact Creative Studio Dock — hidden while expanded or typing so canvas stays huge */}
-      {!expanded && !keyboardVisible ? (
+      {/* Compact Creative Studio Dock — hidden while viewing partner's read-only note, expanded, or typing */}
+      {!isViewingPartnerNote && !expanded && !keyboardVisible ? (
         <View
           style={[
             styles.dock,

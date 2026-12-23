@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- 3. Chat Widget — Borderless Midnight Twilight Rose messaging widget (3x2 / 4x2 / 4x4) -->
+<!-- 3. Chat Widget — Borderless Midnight Twilight Rose; always shows latest messages anchored to bottom -->
 <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
     android:id="@+id/chat_widget_root"
     android:layout_width="match_parent"
@@ -73,34 +73,34 @@
             android:background="@drawable/bg_widget_author_rose"
             android:paddingHorizontal="11dp"
             android:paddingVertical="5dp"
-            android:text="Reply ↗"
+            android:text="Open ↗"
             android:textColor="#FFF8C5D0"
             android:textSize="10.5sp"
             android:textStyle="bold" />
     </LinearLayout>
 
-    <!-- Day pill divider on large sizes -->
+    <!-- Label divider on large sizes -->
     <TextView
         android:id="@+id/chat_widget_today"
         android:layout_width="wrap_content"
         android:layout_height="wrap_content"
         android:layout_gravity="center_horizontal"
-        android:layout_marginTop="8dp"
+        android:layout_marginTop="6dp"
         android:background="@drawable/bg_widget_tile_plum"
         android:paddingHorizontal="10dp"
         android:paddingVertical="2dp"
-        android:text="Recent"
+        android:text="Latest"
         android:textColor="#FFB9AFC2"
         android:textSize="9.5sp"
         android:textStyle="bold"
         android:visibility="gone" />
 
-    <!-- Messages Container -->
+    <!-- Latest Messages anchored neatly to the bottom -->
     <LinearLayout
         android:layout_width="match_parent"
         android:layout_height="0dp"
         android:layout_weight="1"
-        android:gravity="center_vertical"
+        android:gravity="bottom"
         android:orientation="vertical">
 
         <!-- Slot 1 -->
@@ -108,7 +108,7 @@
             android:id="@+id/chat_s1_in"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_marginTop="7dp"
+            android:layout_marginTop="6dp"
             android:gravity="start|center_vertical"
             android:orientation="horizontal"
             android:visibility="gone">
@@ -136,7 +136,7 @@
             android:id="@+id/chat_s1_out"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_marginTop="7dp"
+            android:layout_marginTop="6dp"
             android:gravity="end|center_vertical"
             android:orientation="horizontal"
             android:visibility="gone">
@@ -228,11 +228,6 @@
             android:gravity="start|center_vertical"
             android:orientation="horizontal"
             android:visibility="gone">
-            <ImageView
-                android:layout_width="6dp"
-                android:layout_height="6dp"
-                android:layout_marginEnd="6dp"
-                android:src="@drawable/bg_widget_unread_dot" />
             <TextView
                 android:id="@+id/chat_s3_in_text"
                 android:layout_width="wrap_content"
@@ -240,7 +235,7 @@
                 android:background="@drawable/bg_widget_bubble_in"
                 android:ellipsize="end"
                 android:maxLines="2"
-                android:maxWidth="220dp"
+                android:maxWidth="230dp"
                 android:paddingHorizontal="12dp"
                 android:paddingVertical="6dp"
                 android:textColor="#FFF6F2F4"
@@ -282,7 +277,7 @@
                 android:textSize="12sp" />
         </LinearLayout>
 
-        <!-- Slot 4 (visible on large 4x4) -->
+        <!-- Slot 4 (latest message on large widgets) -->
         <LinearLayout
             android:id="@+id/chat_s4_in"
             android:layout_width="match_parent"
@@ -350,37 +345,6 @@
             android:textColor="#FFB9AFC2"
             android:textSize="12.5sp"
             android:visibility="visible" />
-    </LinearLayout>
-
-    <!-- Sleek quick-reply bar mockup on large 4x4 -->
-    <LinearLayout
-        android:id="@+id/chat_widget_reply_bar"
-        android:layout_width="match_parent"
-        android:layout_height="34dp"
-        android:layout_marginTop="8dp"
-        android:background="@drawable/bg_widget_reply_bar"
-        android:gravity="center_vertical"
-        android:orientation="horizontal"
-        android:paddingStart="13dp"
-        android:paddingEnd="6dp"
-        android:visibility="gone">
-
-        <TextView
-            android:layout_width="0dp"
-            android:layout_height="wrap_content"
-            android:layout_weight="1"
-            android:text="Say something sweet…"
-            android:textColor="#FF9A8FA8"
-            android:textSize="11.5sp" />
-
-        <TextView
-            android:layout_width="24dp"
-            android:layout_height="24dp"
-            android:background="@drawable/bg_widget_send_circle"
-            android:gravity="center"
-            android:text="➤"
-            android:textColor="#FFF08A9D"
-            android:textSize="11sp" />
     </LinearLayout>
 
 </LinearLayout>
