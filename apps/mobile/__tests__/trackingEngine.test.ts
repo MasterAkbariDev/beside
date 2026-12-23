@@ -8,6 +8,10 @@ vi.mock('react-native', () => ({
 
 import { TrackingEngine } from '../src/features/tracking/engine/TrackingEngine';
 import {
+  LOCATION_FRESH_MS,
+  shouldForceStationaryRefresh,
+} from '../src/features/location-intelligence/quality';
+import {
   NativeTrackingEnvironment,
   resolveTrackingAvailabilityStatus,
 } from '../src/features/tracking/providers/nativeBridge';
@@ -161,5 +165,29 @@ describe('Phase 3 Native Tracking Engine', () => {
       longitude: 51.3347,
     });
     expect(persisted).toEqual([{ isOutlier: false }, { isOutlier: true }]);
+  });
+
+  it('forces stationary refresh when cached self fix is missing, unavailable, invalid, or stale', () => {
+    const now = Date.UTC(2026, 11, 23, 9, 30, 0);
+    const makeSample = (iso: string, conf: 'high' | 'low' | 'unavailable' = 'high') => ({
+      id: 's1',
+      coordinates: { latitude: 35.63, longitude: 51.49 },
+      accuracyMeters: 20,
+      timestamp: iso,
+      provider: 'fused' as const,
+      speedMps: 0,
+      headingDeg: 0,
+      confidence: conf,
+      presentationState: conf === 'unavailable' ? ('unavailable' as const) : ('fresh' as const),
+      isFiltered: true,
+      suspiciousReason: null,
+    });
+
+    expect(shouldForceStationaryRefresh(null, now)).toBe(true);
+    expect(shouldForceStationaryRefresh(makeSample(new Date(now - 5_000).toISOString(), 'unavailable'), now)).toBe(true);
+    expect(shouldForceStationaryRefresh(makeSample('not-a-timestamp'), now)).toBe(true);
+    expect(shouldForceStationaryRefresh(makeSample(new Date(now - 30_000).toISOString()), now)).toBe(false);
+    expect(shouldForceStationaryRefresh(makeSample(new Date(now - LOCATION_FRESH_MS).toISOString()), now)).toBe(true);
+    expect(shouldForceStationaryRefresh(makeSample('2026-12-22T06:29:38Z', 'low'), now)).toBe(true);
   });
 });

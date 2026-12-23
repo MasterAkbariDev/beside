@@ -107,7 +107,9 @@ import {
   hasUsableLocation,
   haversineDistanceMeters,
   isValidCoordinates,
+  LOCATION_FRESH_MS,
   MOVEMENT_FRESH_MS,
+  shouldForceStationaryRefresh,
 } from '../features/location-intelligence/quality';
 import { classifyMovementFromSpeed } from '../features/device-status/sleepReport';
 import { getDatabase } from '../database/client';
@@ -530,7 +532,7 @@ interface AppState {
   checkForUpdates: () => Promise<void>;
   setServerBaseUrl: (url: string) => void;
   hydrateFromDatabase: () => Promise<void>;
-  sampleNativeLocation: () => Promise<void>;
+  sampleNativeLocation: (force?: boolean) => Promise<void>;
   toggleForegroundTracking: () => Promise<void>;
   requestLocationPermissions: () => Promise<boolean>;
   requestNotifications: () => Promise<boolean>;
@@ -1995,14 +1997,15 @@ export const useAppStore = create<AppState>((set, get) => ({
     return granted;
   },
 
-  sampleNativeLocation: async () => {
+  sampleNativeLocation: async (force = false) => {
     const initial = get();
-    const needsInitialFix = !hasUsableLocation(initial.selfLocation);
+    const shouldForce =
+      force || shouldForceStationaryRefresh(initial.selfLocation, Date.now(), LOCATION_FRESH_MS);
     const outcome = await trackingEngine.sampleOnce(
       initial.trackingProfile,
       (initial.selfLocation.speedMps ?? 0) > 0.6,
       false,
-      needsInitialFix,
+      shouldForce,
     );
     set((s) => ({
       selfLocation: outcome.sample && !outcome.isOutlier ? outcome.sample : s.selfLocation,

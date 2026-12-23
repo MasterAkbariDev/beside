@@ -207,7 +207,7 @@ function RootNavigator() {
     connectSse();
     const syncThenSample = async () => {
       await syncCloudOnce().catch(() => {});
-      await sampleNativeLocation().catch(() => {});
+      await sampleNativeLocation(true).catch(() => {});
     };
     if (AppState.currentState === 'active') {
       syncThenSample().catch(() => {});

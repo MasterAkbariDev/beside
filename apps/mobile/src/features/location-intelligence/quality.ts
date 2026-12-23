@@ -41,6 +41,21 @@ export function hasUsableLocation(
   return isValidCoordinates(sample.coordinates);
 }
 
+/**
+ * Determines whether foreground tracking should force a fresh location acquisition
+ * even when the user appears stationary (missing, invalid, or stale cached fix).
+ */
+export function shouldForceStationaryRefresh(
+  sample: LocationSample | null | undefined,
+  nowMs = Date.now(),
+  maxAgeMs = LOCATION_FRESH_MS,
+): boolean {
+  if (!hasUsableLocation(sample)) return true;
+  const ts = sample?.timestamp ? Date.parse(sample.timestamp) : NaN;
+  if (!Number.isFinite(ts)) return true;
+  return nowMs - ts >= maxAgeMs;
+}
+
 export function computeLocationPresentationState(
   recordedAtIso: string,
   isOnline: boolean,

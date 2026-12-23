@@ -279,9 +279,13 @@ class BesideLocationService : Service() {
     const val NOTIFICATION_ID = 4041
     const val ACTION_STOP = "com.beside.app.tracking.STOP"
     const val ACTION_SYNC_NOW = "com.beside.app.tracking.SYNC_NOW"
+    private const val STATIONARY_UPLOAD_INTERVAL_MS = 10 * 60_000L
 
     @Volatile
     var isRunning: Boolean = false
+
+    @Volatile
+    private var lastAnyUploadedFixMs: Long = 0L
 
     private fun sendLastGaspSnapshot(context: Context) {
       try {
@@ -334,7 +338,11 @@ class BesideLocationService : Service() {
         put("longitude", loc.longitude)
         put("accuracyMeters", loc.accuracy.toDouble())
         if (hasSpeed) put("speedMps", speed)
-        put("confidence", if (loc.accuracy <= 35f) "high" else "medium")
+        put("confidence", when {
+          loc.accuracy <= 35f -> "high"
+          loc.accuracy <= 100f -> "medium"
+          else -> "low"
+        })
         put("recordedAt", BesideBackgroundPrefs.formatIsoUtc(loc.time))
       }
       val body = JSONObject().put("movementStatus", movement).put("samples", JSONArray().put(sample)).toString()
@@ -347,6 +355,7 @@ class BesideLocationService : Service() {
         code = httpPostJson(context, "$baseUrl/v1/sync/locations", token, body)
       }
       if (code in 200..299) {
+        lastAnyUploadedFixMs = System.currentTimeMillis()
         return true
       }
       BesideBackgroundPrefs.enqueuePendingLocation(context, sampleId, body)
@@ -443,6 +452,17 @@ class BesideLocationService : Service() {
         if (code == 401) {
           token = refreshAccessToken(context, baseUrl) ?: return
           httpPostJson(context, "$baseUrl/v1/status", token, statusBody.toString())
+        }
+
+        // 2a. Keep stationary users present on the map with a periodic balanced/indoor-friendly fix
+        if (BesideBackgroundPrefs.isTrackingEnabled(context) &&
+          !moving &&
+          (lastAnyUploadedFixMs == 0L || System.currentTimeMillis() - lastAnyUploadedFixMs >= STATIONARY_UPLOAD_INTERVAL_MS)
+        ) {
+          val stationaryFix = getBestLastKnownLocation(context, allowCoarseIndoor = true)
+          if (stationaryFix != null) {
+            sendMovingLocation(context, stationaryFix)
+          }
         }
 
         // 2b. If currently sleeping, upsert ongoing sleep session on server
@@ -768,22 +788,34 @@ class BesideLocationService : Service() {
     }
 
     @SuppressLint("MissingPermission")
-    private fun getBestLastKnownLocation(context: Context): Location? {
+    private fun getBestLastKnownLocation(context: Context, allowCoarseIndoor: Boolean = false): Location? {
       val fine = ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
-      if (!fine) return null
+      val coarse = ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED
+      if (!fine && !(allowCoarseIndoor && coarse)) return null
+      val priority = if (allowCoarseIndoor) {
+        com.google.android.gms.location.Priority.PRIORITY_BALANCED_POWER_ACCURACY
+      } else {
+        com.google.android.gms.location.Priority.PRIORITY_HIGH_ACCURACY
+      }
+      val maxAccuracy = if (allowCoarseIndoor) 150f else 50f
+      val maxAgeMs = if (allowCoarseIndoor) 120_000L else 15_000L
       val cancellation = com.google.android.gms.tasks.CancellationTokenSource()
       val fresh = try {
         val request = com.google.android.gms.location.CurrentLocationRequest.Builder()
-          .setPriority(com.google.android.gms.location.Priority.PRIORITY_HIGH_ACCURACY)
-          .setMaxUpdateAgeMillis(3_000L)
+          .setPriority(priority)
+          .setMaxUpdateAgeMillis(if (allowCoarseIndoor) 60_000L else 3_000L)
           .setDurationMillis(10_000L)
           .build()
         val task = com.google.android.gms.location.LocationServices.getFusedLocationProviderClient(context)
           .getCurrentLocation(request, cancellation.token)
         com.google.android.gms.tasks.Tasks.await(task, 12, TimeUnit.SECONDS)
       } catch (_: Exception) { null } finally { cancellation.cancel() }
-      fun isRecent(location: Location?) = location != null && location.hasAccuracy() && location.accuracy <= 50f &&
-        location.time > 0L && System.currentTimeMillis() - location.time in -3_000L..15_000L
+      fun isRecent(location: Location?) = location != null &&
+        location.hasAccuracy() &&
+        location.accuracy.isFinite() &&
+        location.accuracy <= maxAccuracy &&
+        location.time > 0L &&
+        System.currentTimeMillis() - location.time in -3_000L..maxAgeMs
       if (isRecent(fresh)) return fresh
       return try {
         val manager = context.getSystemService(Context.LOCATION_SERVICE) as LocationManager

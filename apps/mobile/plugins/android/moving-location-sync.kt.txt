@@ -22,7 +22,11 @@
         put("longitude", loc.longitude)
         put("accuracyMeters", loc.accuracy.toDouble())
         if (hasSpeed) put("speedMps", speed)
-        put("confidence", if (loc.accuracy <= 35f) "high" else "medium")
+        put("confidence", when {
+          loc.accuracy <= 35f -> "high"
+          loc.accuracy <= 100f -> "medium"
+          else -> "low"
+        })
         put("recordedAt", BesideBackgroundPrefs.formatIsoUtc(loc.time))
       }
       val body = JSONObject().put("movementStatus", movement).put("samples", JSONArray().put(sample)).toString()
@@ -35,6 +39,7 @@
         code = httpPostJson(context, "$baseUrl/v1/sync/locations", token, body)
       }
       if (code in 200..299) {
+        lastAnyUploadedFixMs = System.currentTimeMillis()
         return true
       }
       BesideBackgroundPrefs.enqueuePendingLocation(context, sampleId, body)
