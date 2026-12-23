@@ -342,7 +342,8 @@ export function PairMapView() {
         : RealSignalIcon;
 
   return (
-    <View style={styles.container}>
+    <View style={[styles.container, { backgroundColor: theme.colors.background }]}>
+      {styleUrl ? (
       <Map
         style={styles.map}
         mapStyle={styleUrl}
@@ -615,6 +616,7 @@ export function PairMapView() {
           </Marker>
         ) : null}
       </Map>
+      ) : null}
 
       {/* Top Status Banner + Separate Alerts & Settings Floating Boxes */}
       <View style={[styles.topOverlay, { zIndex: 20 }]} pointerEvents="box-none">

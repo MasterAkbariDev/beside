@@ -37,7 +37,7 @@ export function classifyMovementFromSpeed(
 }
 
 export function formatMovementWithSpeed(
-  status: PartnerProfile['movementStatus'],
+  status: PartnerProfile['movementStatus'] | 'sleeping' | 'stale',
   speedMps: number | null | undefined,
 ): string {
   const kmh = speedMpsToKmh(speedMps);
@@ -52,8 +52,12 @@ export function formatMovementWithSpeed(
       return kmh > 0 ? `Cycling • ${kmh} km/h` : 'Cycling';
     case 'driving':
       return kmh > 0 ? `Driving • ${kmh} km/h` : 'Driving';
+    case 'sleeping':
+      return 'Resting (est.)';
+    case 'stale':
+      return 'Outdated';
     default:
-      return 'Unavailable';
+      return 'Standing by';
   }
 }
 

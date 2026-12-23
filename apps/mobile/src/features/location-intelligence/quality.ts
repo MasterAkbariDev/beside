@@ -231,7 +231,7 @@ export function formatConfidenceLabel(confidence: LocationConfidence): string {
     case 'low':
       return 'Low confidence';
     case 'unavailable':
-      return 'Unavailable';
+      return 'No signal';
   }
 }
 
@@ -246,6 +246,6 @@ export function formatPresentationLabel(state: LocationPresentationState): strin
     case 'stale':
       return 'Outdated';
     case 'unavailable':
-      return 'Unavailable';
+      return 'Waiting';
   }
 }

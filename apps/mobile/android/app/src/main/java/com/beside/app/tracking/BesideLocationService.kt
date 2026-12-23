@@ -108,6 +108,9 @@ class BesideLocationService : Service() {
     if (BesideBackgroundPrefs.isTrackingEnabled(applicationContext)) {
       motionMonitor.start()
       activityReporter.start()
+      BesideHeartbeatReceiver.scheduleNext(applicationContext)
+      BesideSleepReceiver.register(applicationContext)
+      BesideActivityTransitionReceiver.register(applicationContext)
       motionExecutor.scheduleWithFixedDelay({
         try {
           if (!motionMonitor.isMoving() || !BesideBackgroundPrefs.isTrackingEnabled(applicationContext)) return@scheduleWithFixedDelay
@@ -203,6 +206,11 @@ class BesideLocationService : Service() {
     }
     if (::motionMonitor.isInitialized) motionMonitor.stop()
     if (::activityReporter.isInitialized) activityReporter.stop()
+    if (!BesideBackgroundPrefs.isTrackingEnabled(applicationContext)) {
+      BesideHeartbeatReceiver.cancel(applicationContext)
+      BesideSleepReceiver.unregister(applicationContext)
+      BesideActivityTransitionReceiver.unregister(applicationContext)
+    }
     motionExecutor.shutdownNow()
     executor.shutdownNow()
     super.onDestroy()
@@ -322,9 +330,11 @@ class BesideLocationService : Service() {
       val hasSpeed = loc.hasSpeed() && loc.speed.isFinite() && loc.speed >= 0f
       val speed = if (hasSpeed) loc.speed.toDouble() else Double.NaN
       val acc = if (loc.hasAccuracy() && loc.accuracy.isFinite()) loc.accuracy.toDouble() else Double.NaN
+      val sdkActivity = BesideBackgroundPrefs.getFreshDetectedActivity(context)
       val movement = when {
-        !hasSpeed -> "unknown"
-        !acc.isNaN() && acc > 80.0 && speed >= 0.6 && speed < 4.5 -> "unknown"
+        sdkActivity != null -> sdkActivity
+        !hasSpeed -> "stationary"
+        !acc.isNaN() && acc > 80.0 && speed >= 0.6 && speed < 4.5 -> "stationary"
         speed >= 8.5 -> "driving"
         speed >= 4.5 -> "cycling"
         speed >= 2.2 -> "running"
@@ -442,7 +452,12 @@ class BesideLocationService : Service() {
           put("carrierName", carrier)
           if (netType == "wifi") put("wifiSsid", wifiSsid)
           put("signalStrengthLevel", signalLevel)
-          if (!moving) put("movementStatus", "unknown")
+          val sdkAct = BesideBackgroundPrefs.getFreshDetectedActivity(context)
+          if (sdkAct != null) {
+            put("movementStatus", sdkAct)
+          } else if (!moving) {
+            put("movementStatus", "stationary")
+          }
           put("isPhoneActive", isPhoneActive)
           put("lastPhoneActivityAt", lastPhoneActivityIso)
           put("isLikelySleeping", isSleeping)
@@ -537,8 +552,9 @@ class BesideLocationService : Service() {
             hasRecentLoc && pMove == "walking" -> if (isFa) "در حال پیاده‌روی" else "Walking"
             hasRecentLoc && pMove == "running" -> if (isFa) "در حال دویدن" else "Running"
             hasRecentLoc && pMove == "cycling" -> if (isFa) "دوچرخه‌سواری" else "Cycling"
-            hasRecentLoc && pMove == "stationary" -> if (isFa) "در حال استراحت" else "Still"
-            else -> if (isFa) "نامشخص" else "Unavailable"
+            hasRecentLoc && pMove == "stationary" -> if (isFa) "ثابت" else "Still"
+            pNet != "offline" && pLastSeen.isNotBlank() -> if (isFa) "آنلاین" else "Online"
+            else -> if (isFa) "آفلاین" else "Offline"
           }
           val batText = if (pLastSeen.isBlank()) "—" else "$pBat%${if (pChg) " ⚡" else ""}"
           val timeRefMs = if (pLastLocMs > 0L) pLastLocMs else parseIsoUtcMs(pLastSeen)
@@ -677,6 +693,38 @@ class BesideLocationService : Service() {
       return name
     }
 
+    fun uploadExternalSleepSegment(
+      context: Context,
+      sleepStartMs: Long,
+      wakeMs: Long,
+      durationMin: Int,
+      confidenceNote: String
+    ) {
+      val baseUrl = BesideBackgroundPrefs.getServerBaseUrl(context)
+      var token = BesideBackgroundPrefs.getAccessToken(context)
+      val userId = BesideBackgroundPrefs.getUserId(context)
+      if (baseUrl.isBlank() || token.isBlank() || userId.isBlank()) return
+      try {
+        val dateKey = BesideBackgroundPrefs.formatLocalDateKey(wakeMs)
+        val payload = JSONObject().apply {
+          put("id", "sleep-sdk-$userId-$sleepStartMs")
+          put("dateKey", dateKey)
+          put("sleepStart", BesideBackgroundPrefs.formatLocalTimeHHmm(sleepStartMs))
+          put("wakeTime", BesideBackgroundPrefs.formatLocalTimeHHmm(wakeMs))
+          put("sleepStartAt", BesideBackgroundPrefs.formatIsoUtc(sleepStartMs))
+          put("wakeAt", BesideBackgroundPrefs.formatIsoUtc(wakeMs))
+          put("durationMinutes", durationMin)
+          put("isOngoing", false)
+          put("confidenceNote", confidenceNote)
+        }
+        val code = httpPostJson(context, "$baseUrl/v1/sleep", token, payload.toString())
+        if (code == 401) {
+          token = refreshAccessToken(context, baseUrl) ?: return
+          httpPostJson(context, "$baseUrl/v1/sleep", token, payload.toString())
+        }
+      } catch (_: Exception) {}
+    }
+
     private fun uploadSleepSession(
       context: Context,
       sleepStartMs: Long,
@@ -792,36 +840,50 @@ class BesideLocationService : Service() {
       val fine = ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
       val coarse = ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED
       if (!fine && !(allowCoarseIndoor && coarse)) return null
-      val priority = if (allowCoarseIndoor) {
-        com.google.android.gms.location.Priority.PRIORITY_BALANCED_POWER_ACCURACY
-      } else {
-        com.google.android.gms.location.Priority.PRIORITY_HIGH_ACCURACY
-      }
       val maxAccuracy = if (allowCoarseIndoor) 150f else 50f
       val maxAgeMs = if (allowCoarseIndoor) 120_000L else 15_000L
-      val cancellation = com.google.android.gms.tasks.CancellationTokenSource()
-      val fresh = try {
-        val request = com.google.android.gms.location.CurrentLocationRequest.Builder()
-          .setPriority(priority)
-          .setMaxUpdateAgeMillis(if (allowCoarseIndoor) 60_000L else 3_000L)
-          .setDurationMillis(10_000L)
-          .build()
-        val task = com.google.android.gms.location.LocationServices.getFusedLocationProviderClient(context)
-          .getCurrentLocation(request, cancellation.token)
-        com.google.android.gms.tasks.Tasks.await(task, 12, TimeUnit.SECONDS)
-      } catch (_: Exception) { null } finally { cancellation.cancel() }
-      fun isRecent(location: Location?) = location != null &&
+      fun isAcceptable(location: Location?, accCap: Float) = location != null &&
         location.hasAccuracy() &&
         location.accuracy.isFinite() &&
-        location.accuracy <= maxAccuracy &&
+        location.accuracy <= accCap &&
         location.time > 0L &&
         System.currentTimeMillis() - location.time in -3_000L..maxAgeMs
-      if (isRecent(fresh)) return fresh
+
+      val client = com.google.android.gms.location.LocationServices.getFusedLocationProviderClient(context)
+      // Always attempt HIGH_ACCURACY first so outdoor/window fixes achieve 3-20m instead of 100m Wi-Fi caps.
+      if (fine) {
+        val hiCancel = com.google.android.gms.tasks.CancellationTokenSource()
+        val hiFix = try {
+          val hiReq = com.google.android.gms.location.CurrentLocationRequest.Builder()
+            .setPriority(com.google.android.gms.location.Priority.PRIORITY_HIGH_ACCURACY)
+            .setMaxUpdateAgeMillis(if (allowCoarseIndoor) 10_000L else 3_000L)
+            .setDurationMillis(10_000L)
+            .build()
+          com.google.android.gms.tasks.Tasks.await(client.getCurrentLocation(hiReq, hiCancel.token), 12, TimeUnit.SECONDS)
+        } catch (_: Exception) { null } finally { hiCancel.cancel() }
+        if (isAcceptable(hiFix, if (allowCoarseIndoor) 80f else 50f)) return hiFix
+        if (allowCoarseIndoor && isAcceptable(hiFix, maxAccuracy)) return hiFix
+      }
+
+      // Indoor fallback: balanced power (Wi-Fi / cell) when GPS times out or fine permission is absent.
+      if (allowCoarseIndoor) {
+        val balCancel = com.google.android.gms.tasks.CancellationTokenSource()
+        val balFix = try {
+          val balReq = com.google.android.gms.location.CurrentLocationRequest.Builder()
+            .setPriority(com.google.android.gms.location.Priority.PRIORITY_BALANCED_POWER_ACCURACY)
+            .setMaxUpdateAgeMillis(60_000L)
+            .setDurationMillis(8_000L)
+            .build()
+          com.google.android.gms.tasks.Tasks.await(client.getCurrentLocation(balReq, balCancel.token), 10, TimeUnit.SECONDS)
+        } catch (_: Exception) { null } finally { balCancel.cancel() }
+        if (isAcceptable(balFix, maxAccuracy)) return balFix
+      }
+
       return try {
         val manager = context.getSystemService(Context.LOCATION_SERVICE) as LocationManager
         listOf(LocationManager.GPS_PROVIDER, LocationManager.NETWORK_PROVIDER, LocationManager.PASSIVE_PROVIDER)
           .mapNotNull { provider -> try { manager.getLastKnownLocation(provider) } catch (_: Exception) { null } }
-          .filter { isRecent(it) }.maxByOrNull { it.time }
+          .filter { isAcceptable(it, maxAccuracy) }.maxByOrNull { it.time }
       } catch (_: Exception) { null }
     }
 

@@ -139,6 +139,12 @@ export async function requestAndroidLocationPermissions(): Promise<boolean> {
     await PermissionsAndroid.request(
       PermissionsAndroid.PERMISSIONS.ACCESS_BACKGROUND_LOCATION,
     );
+    // Optional motion activity permission powers accurate STILL/WALKING/RUNNING/DRIVING transitions.
+    if (PermissionsAndroid.PERMISSIONS.ACTIVITY_RECOGNITION) {
+      await PermissionsAndroid.request(
+        PermissionsAndroid.PERMISSIONS.ACTIVITY_RECOGNITION,
+      ).catch(() => {});
+    }
   }
   // Carrier name works without READ_PHONE_STATE; do not prompt scary Call Management permission.
   return true;
@@ -236,6 +242,7 @@ export async function setNativeWidgetBundle(payload: {
   noteText: string;
   noteFont: string;
   noteColor: string;
+  noteDrawingJson?: string;
   noteUpdatedAt?: string;
   togetherState: string;
   distanceText: string;

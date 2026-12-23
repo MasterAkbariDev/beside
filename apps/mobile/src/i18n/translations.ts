@@ -312,7 +312,7 @@ export function translateMovementStatus(status: string, lang: AppLanguage): stri
       driving: 'Driving',
       sleeping: 'Resting (est.)',
       stale: 'Outdated',
-      unknown: 'Unavailable',
+      unknown: 'Standing by',
     };
     return labels[status] ?? (status.charAt(0).toUpperCase() + status.slice(1));
   }
@@ -324,7 +324,7 @@ export function translateMovementStatus(status: string, lang: AppLanguage): stri
     driving: 'در حال رانندگی',
     sleeping: 'احتمالاً در خواب',
     stale: 'موقعیت قدیمی',
-    unknown: 'نامشخص',
+    unknown: 'در انتظار',
   };
   return map[status] ?? status;
 }

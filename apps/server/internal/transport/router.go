@@ -413,6 +413,12 @@ func (s *Server) handleRefresh(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "invalid refresh token"})
 		return
 	}
+	// Transparently upgrade legacy 2-field tokens to a single tracked session on refresh.
+	if sid == "" {
+		if newSID, cerr := s.createSession(uid, "Android device", 30*24*time.Hour); cerr == nil {
+			sid = newSID
+		}
+	}
 	writeJSON(w, http.StatusOK, map[string]string{
 		"userId":       uid,
 		"sessionId":    sid,

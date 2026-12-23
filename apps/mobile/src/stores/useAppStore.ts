@@ -308,6 +308,7 @@ function updateTogetherAndWidget() {
     noteText: st.stickyNote?.text ?? '',
     noteFont: st.stickyNote?.fontStyle ?? 'modern',
     noteColor: st.stickyNote?.themeColor ?? 'rose',
+    noteDrawingJson: st.stickyNote?.drawingJson ?? '',
     noteUpdatedAt: st.stickyNote?.updatedAt ?? '',
     togetherState: translateTogetherState(res.snapshot.state, st.language),
     distanceText: distText,

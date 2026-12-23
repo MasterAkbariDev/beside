@@ -366,7 +366,7 @@ export default function PrivacyScreen() {
             </Pressable>
           ) : null}
           <View style={{ gap: 8, marginTop: 10 }}>
-            {links.slice(0, 6).map((lk) => (
+            {links.filter((lk) => !lk.revoked).slice(0, 6).map((lk) => (
               <View
                 key={lk.id}
                 style={[styles.itemRow, { backgroundColor: theme.colors.elevatedSurface, borderColor: theme.colors.border }]}
@@ -375,45 +375,55 @@ export default function PrivacyScreen() {
                   <Text style={{ color: theme.colors.primaryText, fontSize: 13, fontWeight: '600' }}>
                     {lk.label}
                   </Text>
-                  <Text style={{ color: lk.revoked || lk.expired ? theme.colors.danger : theme.colors.secondaryText, fontSize: 11 }}>
-                    {lk.revoked
-                      ? isFa ? 'لغو شده' : 'Revoked'
-                      : lk.expired
-                        ? isFa ? 'منقضی شده' : 'Expired'
-                        : `${isFa ? 'انقضا: ' : 'Expires '}${lk.expiresAt.slice(0, 16).replace('T', ' ')} UTC`}
+                  <Text style={{ color: lk.expired ? theme.colors.danger : theme.colors.secondaryText, fontSize: 11 }}>
+                    {lk.expired
+                      ? isFa ? 'منقضی شده' : 'Expired'
+                      : `${isFa ? 'انقضا: ' : 'Expires '}${lk.expiresAt.slice(0, 16).replace('T', ' ')} UTC`}
                   </Text>
                 </View>
-                {!lk.revoked && !lk.expired ? (
+                {!lk.expired ? (
                   <Pressable onPress={() => onRevokeLink(lk.id)} hitSlop={8}>
                     <Trash2 size={15} color={theme.colors.danger} />
                   </Pressable>
                 ) : null}
               </View>
             ))}
+            {links.filter((lk) => !lk.revoked).length === 0 ? (
+              <Text style={{ color: theme.colors.muted, fontSize: 12 }}>
+                {isFa ? 'هیچ لینک فعالی وجود ندارد.' : 'No active share links right now.'}
+              </Text>
+            ) : null}
           </View>
         </SurfaceCard>
 
         {/* 4. Active Device Sessions */}
         <SurfaceCard>
-          <View style={[styles.rowBetween, { marginBottom: 10 }]}>
+          <View style={[styles.rowBetween, { marginBottom: 4 }]}>
             <View style={styles.row}>
               <Smartphone size={16} color={theme.colors.secondaryAccent} />
               <Text style={[styles.sectionTitle, { color: theme.colors.primaryText }]}>
-                {isFa ? 'دستگاه‌های فعال' : 'Active Sessions'}
+                {isFa ? 'دستگاه فعال' : 'Active Session'}
               </Text>
             </View>
-            <Pressable
-              onPress={async () => {
-                if (!accessToken || !serverBaseUrl) return;
-                await apiRevokeAllSessions(serverBaseUrl, accessToken, true);
-                loadAll().catch(() => {});
-              }}
-            >
-              <Text style={{ color: theme.colors.danger, fontSize: 12, fontWeight: '700' }}>
-                {isFa ? 'خروج بقیه' : 'Sign out others'}
-              </Text>
-            </Pressable>
+            {sessions.length > 1 ? (
+              <Pressable
+                onPress={async () => {
+                  if (!accessToken || !serverBaseUrl) return;
+                  await apiRevokeAllSessions(serverBaseUrl, accessToken, true);
+                  loadAll().catch(() => {});
+                }}
+              >
+                <Text style={{ color: theme.colors.danger, fontSize: 12, fontWeight: '700' }}>
+                  {isFa ? 'خروج بقیه' : 'Sign out others'}
+                </Text>
+              </Pressable>
+            ) : null}
           </View>
+          <Text style={{ color: theme.colors.secondaryText, fontSize: 12, marginBottom: 10 }}>
+            {isFa
+              ? 'برای دقت ردیابی، در هر لحظه فقط یک دستگاه می‌تواند وارد حساب باشد.'
+              : 'For tracking accuracy, only one device can be signed in per account at a time.'}
+          </Text>
           <View style={{ gap: 8 }}>
             {sessions.slice(0, 6).map((ses) => (
               <View

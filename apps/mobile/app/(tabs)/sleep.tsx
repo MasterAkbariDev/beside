@@ -2,7 +2,7 @@ import React, { useMemo, useState } from 'react';
 import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useRouter } from 'expo-router';
-import { Coffee, Heart, Moon, Route, Sun } from 'lucide-react-native';
+import { ArrowLeft, Coffee, Heart, Moon, Sun } from 'lucide-react-native';
 import { useTheme } from '../../src/theme/ThemeProvider';
 import { useAppStore } from '../../src/stores/useAppStore';
 import { SnappyPressable } from '../../src/components/SnappyPressable';
@@ -179,8 +179,18 @@ export default function SleepTabScreen() {
         { backgroundColor: theme.colors.background, paddingTop: insets.top + 8 },
       ]}
     >
-      {/* Header + Journeys / Sleep Switcher */}
+      {/* Clean Header — dedicated Sleep view */}
       <View style={[styles.header, isFa && { flexDirection: 'row-reverse' }]}>
+        <SnappyPressable
+          onPress={() => (router.canGoBack() ? router.back() : router.replace('/(tabs)/hub'))}
+          style={[
+            styles.backBtn,
+            { backgroundColor: theme.colors.surface, borderColor: theme.colors.border },
+          ]}
+          accessibilityLabel={isFa ? 'بازگشت' : 'Back'}
+        >
+          <ArrowLeft size={18} color={theme.colors.primaryText} />
+        </SnappyPressable>
         <Text
           style={[
             styles.title,
@@ -192,31 +202,8 @@ export default function SleepTabScreen() {
             },
           ]}
         >
-          {isFa ? 'خواب' : 'Sleep'}
+          {isFa ? 'خواب و استراحت' : 'Sleep & Rest'}
         </Text>
-
-        <View
-          style={[
-            styles.switcher,
-            { backgroundColor: theme.colors.surface, borderColor: theme.colors.border },
-          ]}
-        >
-          <Pressable
-            onPress={() => router.replace('/(tabs)/history')}
-            style={styles.switchBtn}
-          >
-            <Route size={13} color={theme.colors.muted} />
-            <Text style={{ color: theme.colors.secondaryText, fontSize: 11.5, fontWeight: '600' }}>
-              {isFa ? 'مسیرها' : 'Journeys'}
-            </Text>
-          </Pressable>
-          <View style={[styles.switchBtn, { backgroundColor: theme.colors.accentSubtle }]}>
-            <Moon size={13} color={theme.colors.primaryAccent} />
-            <Text style={{ color: theme.colors.primaryAccent, fontSize: 11.5, fontWeight: '700' }}>
-              {isFa ? 'خواب' : 'Sleep'}
-            </Text>
-          </View>
-        </View>
       </View>
 
       <ScrollView contentContainerStyle={styles.scrollContent} showsVerticalScrollIndicator={false}>
@@ -535,8 +522,8 @@ export default function SleepTabScreen() {
 
         <Text style={{ color: theme.colors.muted, fontSize: 11.5, textAlign: 'center', lineHeight: 17, paddingHorizontal: 12 }}>
           {isFa
-            ? 'برآورد از روی سکون و خاموشی صفحه گوشی در شب است و جایگزین ابزار پزشکی نیست.'
-            : 'Estimated from overnight phone stillness — not medical sleep tracking.'}
+            ? 'زمان خواب و چرت روزانه با کمک Google Sleep API (حرکت، نور محیط و خاموشی صفحه) برآورد می‌شود. اندازه‌گیری بالینی مراحل خواب (REM/عمیق) نیازمند ساعت هوشمند است.'
+            : 'Sleep windows & daytime naps are estimated using Android Sleep API (motion, ambient light & screen state). Clinical REM/deep staging requires a wearable.'}
         </Text>
       </ScrollView>
     </View>
@@ -553,6 +540,14 @@ const styles = StyleSheet.create({
     paddingBottom: 10,
   },
   title: { fontSize: 24, lineHeight: 30 },
+  backBtn: {
+    width: 38,
+    height: 38,
+    borderRadius: 13,
+    borderWidth: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
   switcher: {
     flexDirection: 'row',
     padding: 3,

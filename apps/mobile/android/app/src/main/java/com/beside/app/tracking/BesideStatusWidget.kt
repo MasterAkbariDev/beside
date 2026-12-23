@@ -5,6 +5,8 @@ import android.appwidget.AppWidgetManager
 import android.appwidget.AppWidgetProvider
 import android.content.ComponentName
 import android.content.Context
+import android.os.Bundle
+import android.util.TypedValue
 import android.view.View
 import android.widget.RemoteViews
 import com.beside.app.R
@@ -25,6 +27,16 @@ class BesideStatusWidget : AppWidgetProvider() {
     for (id in appWidgetIds) {
       updateWidget(context, appWidgetManager, id)
     }
+  }
+
+  override fun onAppWidgetOptionsChanged(
+    context: Context,
+    appWidgetManager: AppWidgetManager,
+    appWidgetId: Int,
+    newOptions: Bundle
+  ) {
+    super.onAppWidgetOptionsChanged(context, appWidgetManager, appWidgetId, newOptions)
+    updateWidget(context, appWidgetManager, appWidgetId)
   }
 
   companion object {
@@ -107,7 +119,25 @@ class BesideStatusWidget : AppWidgetProvider() {
         if (togetherParts.isNotEmpty()) togetherParts.joinToString(" · ") else "Beside"
       )
 
-      if (banner.stickyNote.isNotBlank()) {
+      val opts = manager.getAppWidgetOptions(appWidgetId)
+      val minW = opts.getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_WIDTH, 250)
+      val minH = opts.getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_HEIGHT, 110)
+      val isCompactH = minH < 95
+      val isCompactW = minW < 185
+
+      views.setTextViewTextSize(
+        R.id.widget_title,
+        TypedValue.COMPLEX_UNIT_SP,
+        if (isCompactW || isCompactH) 13f else if (minW >= 320 && minH >= 150) 18f else 15.5f
+      )
+      views.setTextViewTextSize(
+        R.id.widget_status,
+        TypedValue.COMPLEX_UNIT_SP,
+        if (isCompactH) 11f else 12.5f
+      )
+      views.setViewVisibility(R.id.widget_net_text, if (isCompactW) View.GONE else View.VISIBLE)
+
+      if (banner.stickyNote.isNotBlank() && !isCompactH) {
         views.setTextViewText(R.id.widget_note, "“${banner.stickyNote}”")
         views.setViewVisibility(R.id.widget_note, View.VISIBLE)
       } else {

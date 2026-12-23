@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { AppState, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { AppState, BackHandler, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import {
@@ -144,6 +144,26 @@ export default function UpdatesScreen() {
     return () => sub.remove();
   }, [apkProgress.state, apkProgress.filePath]);
 
+  const goHomeOrBack = useCallback(() => {
+    if (router.canGoBack()) {
+      router.back();
+    } else {
+      router.replace('/(tabs)');
+    }
+  }, [router]);
+
+  useEffect(() => {
+    const sub = BackHandler.addEventListener('hardwareBackPress', () => {
+      if (updateInfo.isForced) return true;
+      if (!router.canGoBack()) {
+        router.replace('/(tabs)');
+        return true;
+      }
+      return false;
+    });
+    return () => sub.remove();
+  }, [router, updateInfo.isForced]);
+
   useEffect(() => {
     Promise.allSettled([checkForUpdates(), syncQuickUpdates()]).catch(() => {});
   }, [checkForUpdates, syncQuickUpdates]);
@@ -274,7 +294,7 @@ export default function UpdatesScreen() {
     >
       <View style={styles.header}>
         {!updateInfo.isForced ? (
-          <Pressable onPress={() => router.back()} hitSlop={8}>
+          <Pressable onPress={goHomeOrBack} hitSlop={8}>
             <ArrowLeft size={20} color={theme.colors.primaryText} />
           </Pressable>
         ) : null}

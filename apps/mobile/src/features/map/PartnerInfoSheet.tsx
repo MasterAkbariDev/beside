@@ -180,12 +180,25 @@ export function PartnerInfoSheet() {
     partner.isOnline &&
     Number.isFinite(locTsMs) &&
     nowMs - locTsMs <= MOVEMENT_FRESH_MS;
-  const displayedMovementStatus: PartnerProfile['movementStatus'] = hasFreshMovement
-    ? partner.movementStatus
-    : 'unknown';
+  const displayedMovementStatus: PartnerProfile['movementStatus'] =
+    hasFreshMovement && partner.movementStatus !== 'unknown'
+      ? partner.movementStatus
+      : partner.isOnline
+        ? 'stationary'
+        : 'unknown';
+  const displayedStatusKey: PartnerProfile['movementStatus'] | 'sleeping' | 'stale' =
+    partner.isLikelySleeping
+      ? 'sleeping'
+      : hasFreshMovement && partner.movementStatus !== 'unknown'
+        ? partner.movementStatus
+        : partner.isOnline
+          ? 'stationary'
+          : hasPartnerLoc
+            ? 'stale'
+            : 'unknown';
   const trackingMeta = formatTrackingStatus(partner.trackingStatus);
   const movementLabel = formatMovementWithSpeed(
-    displayedMovementStatus,
+    displayedStatusKey,
     hasFreshMovement ? partner.location.speedMps : null,
   );
   const contextEstimate = estimatePartnerContext(
@@ -295,7 +308,7 @@ export function PartnerInfoSheet() {
                   >
                     {partner.currentPlaceName && hasPartnerLoc
                       ? `${partner.currentPlaceName} • ${formatCompactTime(locTimestamp, nowMs, language)}`
-                      : `${translateMovementStatus(displayedMovementStatus, language)} • ${formatCompactTime(locTimestamp, nowMs, language)}`}
+                      : `${translateMovementStatus(displayedStatusKey, language)} • ${formatCompactTime(locTimestamp, nowMs, language)}`}
                   </Text>
                 </View>
               </View>

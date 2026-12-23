@@ -6,9 +6,11 @@
       val hasSpeed = loc.hasSpeed() && loc.speed.isFinite() && loc.speed >= 0f
       val speed = if (hasSpeed) loc.speed.toDouble() else Double.NaN
       val acc = if (loc.hasAccuracy() && loc.accuracy.isFinite()) loc.accuracy.toDouble() else Double.NaN
+      val sdkActivity = BesideBackgroundPrefs.getFreshDetectedActivity(context)
       val movement = when {
-        !hasSpeed -> "unknown"
-        !acc.isNaN() && acc > 80.0 && speed >= 0.6 && speed < 4.5 -> "unknown"
+        sdkActivity != null -> sdkActivity
+        !hasSpeed -> "stationary"
+        !acc.isNaN() && acc > 80.0 && speed >= 0.6 && speed < 4.5 -> "stationary"
         speed >= 8.5 -> "driving"
         speed >= 4.5 -> "cycling"
         speed >= 2.2 -> "running"

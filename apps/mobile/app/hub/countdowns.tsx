@@ -11,7 +11,7 @@ import {
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useRouter } from 'expo-router';
-import { ArrowLeft, CalendarHeart, Plus, Repeat, Trash2 } from 'lucide-react-native';
+import { ArrowLeft, Calendar, CalendarHeart, Plus, Repeat, Trash2 } from 'lucide-react-native';
 import { useTheme } from '../../src/theme/ThemeProvider';
 import { useAppStore } from '../../src/stores/useAppStore';
 import { SurfaceCard } from '../../src/components/SurfaceCard';
@@ -20,6 +20,7 @@ import { fontForLang } from '../../src/i18n/translations';
 import { useNow } from '../../src/hooks/useNow';
 import { apiCreateCountdown, apiDeleteCountdown } from '../../src/services/apiClient';
 import { CountdownRepeat, resolveNextOccurrence } from '../../src/features/hub/countdownUtils';
+import { DatePickerModal, formatReadableDate } from '../../src/features/hub/DatePickerModal';
 
 const EMOJIS = ['✈️', '💍', '🎂', '🌹', '🏡', '🎉', '☕', '❤️'];
 
@@ -51,6 +52,7 @@ export default function CountdownsScreen() {
 
   const [title, setTitle] = useState('');
   const [dateStr, setDateStr] = useState(addDaysISO(7));
+  const [datePickerOpen, setDatePickerOpen] = useState(false);
   const [emoji, setEmoji] = useState('🎂');
   const [repeatYearly, setRepeatYearly] = useState(false);
 
@@ -233,13 +235,25 @@ export default function CountdownsScreen() {
           </View>
 
           <View style={{ flexDirection: 'row', gap: 8, marginTop: 8 }}>
-            <TextInput
-              value={dateStr}
-              onChangeText={setDateStr}
-              placeholder="YYYY-MM-DD"
-              placeholderTextColor={theme.colors.muted}
-              style={[styles.input, { flex: 1, color: theme.colors.primaryText, backgroundColor: theme.colors.elevatedSurface, borderColor: theme.colors.border }]}
-            />
+            <Pressable
+              onPress={() => setDatePickerOpen(true)}
+              style={[
+                styles.datePickBtn,
+                {
+                  flex: 1,
+                  backgroundColor: theme.colors.elevatedSurface,
+                  borderColor: theme.colors.border,
+                },
+              ]}
+            >
+              <Calendar size={15} color={theme.colors.primaryAccent} />
+              <Text style={{ color: theme.colors.primaryText, fontSize: 13.5, fontWeight: '600', flex: 1 }}>
+                {formatReadableDate(dateStr, isFa)}
+              </Text>
+              <Text style={{ color: theme.colors.muted, fontSize: 11 }}>
+                {isFa ? 'تغییر' : 'Change'}
+              </Text>
+            </Pressable>
             <SnappyPressable
               onPress={onCreate}
               style={[styles.addBtn, { backgroundColor: theme.colors.primaryAccent }]}
@@ -251,6 +265,15 @@ export default function CountdownsScreen() {
             </SnappyPressable>
           </View>
         </SurfaceCard>
+
+        <DatePickerModal
+          visible={datePickerOpen}
+          value={dateStr}
+          isFa={isFa}
+          onSelect={(iso) => setDateStr(iso)}
+          onClose={() => setDatePickerOpen(false)}
+          title={isFa ? 'انتخاب تاریخ مناسبت' : 'Select Event Date'}
+        />
 
         {sorted.map((c) => (
           <SurfaceCard key={c.id}>
@@ -318,6 +341,15 @@ const styles = StyleSheet.create({
   presetPill: { paddingHorizontal: 11, paddingVertical: 6, borderRadius: 999, borderWidth: 1 },
   emojiBtn: { width: 38, height: 38, borderRadius: 12, borderWidth: 1.5, alignItems: 'center', justifyContent: 'center' },
   input: { borderWidth: 1, borderRadius: 12, paddingHorizontal: 12, paddingVertical: 9, fontSize: 13.5 },
+  datePickBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    borderWidth: 1,
+    borderRadius: 12,
+    paddingHorizontal: 12,
+    paddingVertical: 11,
+  },
   repeatRow: {
     flexDirection: 'row',
     alignItems: 'center',

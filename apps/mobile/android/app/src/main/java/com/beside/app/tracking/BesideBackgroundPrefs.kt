@@ -595,6 +595,50 @@ object BesideBackgroundPrefs {
   fun getSleepStartedAt(context: Context): String =
     readState(context).optString("sleep_started_at", "")
 
+  fun saveDetectedActivity(context: Context, status: String) {
+    val clean = status.trim().lowercase(Locale.US)
+    if (clean !in listOf("stationary", "walking", "running", "cycling", "driving")) return
+    updateState(context) { obj ->
+      obj.put("detected_activity", clean)
+      obj.put("detected_activity_at_ms", System.currentTimeMillis())
+    }
+  }
+
+  fun getFreshDetectedActivity(context: Context, maxAgeMs: Long = 10 * 60_000L): String? {
+    val s = readState(context)
+    val act = s.optString("detected_activity", "")
+    val atMs = s.optLong("detected_activity_at_ms", 0L)
+    if (act.isBlank() || atMs <= 0L) return null
+    if (System.currentTimeMillis() - atMs > maxAgeMs) return null
+    return act
+  }
+
+  fun saveSleepClassifySample(
+    context: Context,
+    timestampMs: Long,
+    confidence: Int,
+    motion: Int,
+    light: Int
+  ) {
+    updateState(context) { obj ->
+      obj.put("sleep_api_ts_ms", timestampMs)
+      obj.put("sleep_api_conf", confidence)
+      obj.put("sleep_api_motion", motion)
+      obj.put("sleep_api_light", light)
+    }
+  }
+
+  fun getRecentSleepClassify(context: Context, maxAgeMs: Long = 20 * 60_000L): Triple<Int, Int, Int>? {
+    val s = readState(context)
+    val ts = s.optLong("sleep_api_ts_ms", 0L)
+    if (ts <= 0L || System.currentTimeMillis() - ts > maxAgeMs) return null
+    return Triple(
+      s.optInt("sleep_api_conf", -1),
+      s.optInt("sleep_api_motion", -1),
+      s.optInt("sleep_api_light", -1)
+    )
+  }
+
   fun isPhoneInteractive(context: Context): Boolean {
     return try {
       val pm = context.getSystemService(Context.POWER_SERVICE) as PowerManager
@@ -605,26 +649,32 @@ object BesideBackgroundPrefs {
   }
 
   /**
-   * Estimates likely night-time rest from continuous screen-off duration while not moving.
-   * Deliberately avoids labeling daytime desk-idle (09:00–22:00) as sleep.
-   * This is an estimate — never medical sleep-stage telemetry.
+   * Estimates likely rest/sleep across both daytime and nighttime windows using:
+   * 1. Google Play Services SleepClassifyEvent confidence (when available and fresh >= 75%)
+   * 2. Continuous screen-off stillness (>= 60 min at night 22:00-09:00, >= 90 min during day 09:00-22:00)
+   * Note: Phone sensors estimate sleep windows — clinical EEG/REM staging requires a wearable/Health Connect.
    */
   fun evaluateSelfSleepState(context: Context, speedMps: Double?): Pair<Boolean, String> {
-    if (isPhoneInteractive(context) || (speedMps != null && speedMps.isFinite() && speedMps > 0.6)) {
+    val detected = getFreshDetectedActivity(context)
+    val movingBySdk = detected in listOf("walking", "running", "cycling", "driving")
+    if (isPhoneInteractive(context) || movingBySdk || (speedMps != null && speedMps.isFinite() && speedMps > 0.6)) {
       recordPhoneActiveNow(context)
       return Pair(false, "")
     }
-    val hour = Calendar.getInstance().get(Calendar.HOUR_OF_DAY)
-    val isNightHours = hour >= 22 || hour < 9
-    if (!isNightHours) {
-      return Pair(false, "")
-    }
+    val sleepApi = getRecentSleepClassify(context)
     var offSince = getScreenOffSinceMs(context)
     if (offSince == 0L) {
       offSince = getLastPhoneActivityMs(context)
     }
+    if (offSince <= 0L) {
+      return Pair(false, "")
+    }
     val offMinutes = ((System.currentTimeMillis() - offSince) / 60_000L).coerceAtLeast(0L)
-    return if (offMinutes >= 60L) {
+    val hour = Calendar.getInstance().get(Calendar.HOUR_OF_DAY)
+    val isNightHours = hour >= 22 || hour < 9
+    val sdkLikelySleeping = sleepApi != null && sleepApi.first >= 75 && offMinutes >= 20L
+    val stillnessThresholdMin = if (isNightHours) 60L else 90L
+    return if (sdkLikelySleeping || offMinutes >= stillnessThresholdMin) {
       val startedIso = formatIsoUtc(offSince)
       setSleepState(context, true, startedIso)
       Pair(true, startedIso)

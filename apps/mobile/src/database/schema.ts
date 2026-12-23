@@ -233,3 +233,11 @@ export const SCHEMA_V4_STATEMENTS: readonly string[] = [
   );`,
   `ALTER TABLE location_sync_queue ADD COLUMN next_retry_at TEXT NOT NULL DEFAULT '';`,
 ];
+
+export const SCHEMA_V5_STATEMENTS: readonly string[] = [
+  `CREATE TABLE IF NOT EXISTS map_style_cache (
+    mode TEXT PRIMARY KEY NOT NULL,
+    style_json TEXT NOT NULL,
+    updated_at INTEGER NOT NULL
+  );`,
+];

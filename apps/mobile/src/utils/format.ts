@@ -107,19 +107,19 @@ export function formatTrackingStatus(status: TrackingAvailabilityStatus): {
     case 'permission_revoked':
       return { label: 'Location permission revoked', isHealthy: false };
     case 'precise_unavailable':
-      return { label: 'Precise location unavailable', isHealthy: false };
+      return { label: 'Approximate GPS only', isHealthy: false };
     case 'location_services_disabled':
       return { label: 'Device location services off', isHealthy: false };
     case 'tracking_unavailable':
-      return { label: 'Tracking temporarily unavailable', isHealthy: false };
+      return { label: 'Reconnecting tracking', isHealthy: false };
     case 'background_restricted':
       return { label: 'Background tracking restricted', isHealthy: false };
     case 'device_offline':
-      return { label: 'Device offline', isHealthy: false };
+      return { label: 'No recent check-in', isHealthy: false };
     case 'location_stale':
-      return { label: 'Location stale', isHealthy: false };
+      return { label: 'Location outdated', isHealthy: false };
     case 'location_unavailable':
-      return { label: 'Location unavailable', isHealthy: false };
+      return { label: 'Waiting for first fix', isHealthy: false };
   }
 }
 

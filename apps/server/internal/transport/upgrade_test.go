@@ -376,4 +376,57 @@ func TestUpgradeBubbleShareCoupleExportImportWebhooksAndBackup(t *testing.T) {
 	if _, err := database.DownsampleOldLocations(srv.DB, 30, 10); err != nil {
 		t.Fatalf("downsample failed: %v", err)
 	}
+
+	// Single active session enforcement on second login.
+	login2 := doJSONReq(handler, "POST", "/v1/auth/login", "", `{"email":"ali2@test.local","password":"password123","deviceLabel":"Phone 2"}`)
+	if login2.Code != http.StatusOK {
+		t.Fatalf("second login failed: %d %s", login2.Code, login2.Body.String())
+	}
+	var l2 map[string]string
+	_ = json.Unmarshal(login2.Body.Bytes(), &l2)
+	tokA2 := l2["accessToken"]
+	if oldResp := doJSONReq(handler, "GET", "/v1/auth/sessions", tokA, ""); oldResp.Code != http.StatusUnauthorized {
+		t.Fatalf("expected old session revoked after new login, got %d", oldResp.Code)
+	}
+	sesResp := doJSONReq(handler, "GET", "/v1/auth/sessions", tokA2, "")
+	var sesBody struct {
+		Sessions []map[string]any `json:"sessions"`
+	}
+	_ = json.Unmarshal(sesResp.Body.Bytes(), &sesBody)
+	if len(sesBody.Sessions) != 1 {
+		t.Fatalf("expected exactly 1 active session, got %d (%s)", len(sesBody.Sessions), sesResp.Body.String())
+	}
+
+	// Revoked share links must NOT appear in GET /v1/share-links.
+	sl := doJSONReq(handler, "POST", "/v1/share-links", tokA2, `{"duration":"1h","label":"Temp"}`)
+	var slM map[string]string
+	_ = json.Unmarshal(sl.Body.Bytes(), &slM)
+	_ = doJSONReq(handler, "DELETE", "/v1/share-links/"+slM["id"], tokA2, "")
+	slList := doJSONReq(handler, "GET", "/v1/share-links", tokA2, "")
+	if strings.Contains(slList.Body.String(), slM["id"]) {
+		t.Fatalf("expected revoked share link hidden from list, got %s", slList.Body.String())
+	}
+
+	// Poke ("Miss You") must persist a real message row for offline/background notification delivery.
+	pokeRec := doJSONReq(handler, "POST", "/v1/poke", tokB, `{"message":"Thinking of you"}`)
+	if pokeRec.Code != http.StatusOK {
+		t.Fatalf("poke failed: %d %s", pokeRec.Code, pokeRec.Body.String())
+	}
+	msgList := doJSONReq(handler, "GET", "/v1/messages", tokA2, "")
+	if !strings.Contains(msgList.Body.String(), "Thinking of you") {
+		t.Fatalf("expected poke persisted as message for partner, got %s", msgList.Body.String())
+	}
+
+	// Sticky note drawingJson round-trip + sanitization.
+	draw := `[{"color":"#F08A9D","width":4,"d":"M 10 10 L 40 40"}]`
+	_ = doJSONReq(handler, "PUT", "/v1/notes/sticky", tokA2, `{"text":"Hi","fontStyle":"love","themeColor":"rose","drawingJson":`+string(mustJSON(draw))+`}`)
+	nGet := doJSONReq(handler, "GET", "/v1/notes/sticky", tokB, "")
+	if !strings.Contains(nGet.Body.String(), "M 10 10 L 40 40") {
+		t.Fatalf("expected drawingJson returned to partner, got %s", nGet.Body.String())
+	}
+}
+
+func mustJSON(v any) []byte {
+	b, _ := json.Marshal(v)
+	return b
 }

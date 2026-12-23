@@ -13,7 +13,6 @@ import {
   ChevronRight,
   Heart,
   Moon,
-  Route,
   Send,
   Shield,
   Sparkles,
@@ -25,10 +24,10 @@ import { SurfaceCard } from '../../src/components/SurfaceCard';
 import { SnappyPressable } from '../../src/components/SnappyPressable';
 import { UserAvatar } from '../../src/components/UserAvatar';
 import { fontForLang } from '../../src/i18n/translations';
-import { formatDurationMinutes } from '../../src/utils/format';
 import { translateTogetherState } from '../../src/features/geofencing/togetherPresence';
 import { getNoteColor, getNoteFont } from '../../src/features/hub/noteStyles';
 import { resolveNextOccurrence } from '../../src/features/hub/countdownUtils';
+import { DrawingPreview } from '../../src/features/hub/DrawingCanvas';
 import { apiSendPoke } from '../../src/services/apiClient';
 import { useNow } from '../../src/hooks/useNow';
 
@@ -49,13 +48,14 @@ export default function HubTabScreen() {
   const stickyNote = useAppStore((s) => s.stickyNote);
   const countdowns = useAppStore((s) => s.countdowns);
   const checklist = useAppStore((s) => s.checklist);
-  const timelineEntries = useAppStore((s) => s.timelineEntries);
   const privacyMode = useAppStore((s) => s.privacyMode);
   const sharingPaused = useAppStore((s) => s.sharingPaused);
   const sleepSessions = useAppStore((s) => s.sleepSessions);
+  const trackingEnv = useAppStore((s) => s.trackingEnv);
   const refreshCoupleHub = useAppStore((s) => s.refreshCoupleHub);
 
   const [nudgeToast, setNudgeToast] = useState<string | null>(null);
+  const [nudgeBusy, setNudgeBusy] = useState(false);
 
   useEffect(() => {
     refreshCoupleHub().catch(() => {});
@@ -84,35 +84,39 @@ export default function HubTabScreen() {
     return resolved.find((c) => !c.resolved.isPast) ?? resolved[0] ?? null;
   }, [countdowns, nowMs]);
 
-  const recap = useMemo(() => {
-    let trips = 0;
-    let totalKm = 0;
-    let movingMin = 0;
-    for (const e of timelineEntries) {
-      if (e.type === 'trip') {
-        trips += 1;
-        totalKm += e.distanceKm ?? 0;
-        movingMin += e.durationMinutes;
-      }
-    }
-    return { trips, totalKm: Number(totalKm.toFixed(1)), movingMin };
-  }, [timelineEntries]);
-
   const onNudge = async () => {
-    if (!accessToken || !serverBaseUrl) return;
-    const res = await apiSendPoke(
-      serverBaseUrl,
-      accessToken,
-      isFa ? 'به یادتم ❤️' : 'Thinking of you ❤️',
-    );
-    setNudgeToast(
-      res.ok
-        ? isFa
-          ? 'ارسال شد ❤️'
-          : 'Sent ❤️'
-        : res.error || (isFa ? 'کمی صبر کنید' : 'Wait a moment'),
-    );
-    setTimeout(() => setNudgeToast(null), 2400);
+    if (nudgeBusy) return;
+    if (!isPaired) {
+      setNudgeToast(isFa ? 'ابتدا متصل شوید' : 'Pair first');
+      setTimeout(() => setNudgeToast(null), 2200);
+      return;
+    }
+    if (!accessToken || !serverBaseUrl) {
+      setNudgeToast(isFa ? 'اتصال برقرار نیست' : 'Sign in first');
+      setTimeout(() => setNudgeToast(null), 2200);
+      return;
+    }
+    setNudgeBusy(true);
+    setNudgeToast(isFa ? 'در حال ارسال…' : 'Sending…');
+    try {
+      const res = await apiSendPoke(
+        serverBaseUrl,
+        accessToken,
+        isFa ? 'به یادتم ❤️' : 'Thinking of you ❤️',
+      );
+      setNudgeToast(
+        res.ok
+          ? isFa
+            ? 'ارسال شد ❤️'
+            : 'Sent ❤️'
+          : res.error || (isFa ? 'کمی صبر کنید' : 'Wait a moment'),
+      );
+    } catch {
+      setNudgeToast(isFa ? 'خطای شبکه' : 'Network error');
+    } finally {
+      setNudgeBusy(false);
+      setTimeout(() => setNudgeToast(null), 2600);
+    }
   };
 
   const partnerMoodActive = Boolean(
@@ -154,19 +158,6 @@ export default function HubTabScreen() {
         >
           {isFa ? 'با هم' : 'Hub'}
         </Text>
-        <SnappyPressable
-          onPress={() => router.push('/privacy')}
-          style={[
-            styles.iconBtn,
-            { backgroundColor: theme.colors.surface, borderColor: theme.colors.border },
-          ]}
-          accessibilityLabel="Privacy and sharing"
-        >
-          <Shield
-            size={18}
-            color={sharingPaused ? theme.colors.warning : theme.colors.success}
-          />
-        </SnappyPressable>
       </View>
 
       <ScrollView contentContainerStyle={styles.content} showsVerticalScrollIndicator={false}>
@@ -225,6 +216,55 @@ export default function HubTabScreen() {
           </View>
         </SurfaceCard>
 
+        {/* Prominent Sleep & Rest Quick Card */}
+        <SnappyPressable
+          onPress={() => router.push('/(tabs)/sleep')}
+          style={[
+            styles.sleepCard,
+            {
+              backgroundColor: theme.colors.surface,
+              borderColor: theme.colors.champagne + '66',
+            },
+          ]}
+        >
+          <View style={[styles.sleepIconWrap, { backgroundColor: theme.colors.champagneSubtle }]}>
+            <Moon size={22} color={theme.colors.champagne} />
+          </View>
+          <View style={{ flex: 1, gap: 2 }}>
+            <Text
+              style={{
+                color: theme.colors.primaryText,
+                fontSize: 15.5,
+                fontFamily: fontForLang(language, 'bold'),
+                textAlign: isFa ? 'right' : 'left',
+              }}
+            >
+              {isFa ? 'خواب و استراحت' : 'Sleep & Rest'}
+            </Text>
+            <Text
+              numberOfLines={1}
+              style={{
+                color: theme.colors.secondaryText,
+                fontSize: 12.5,
+                textAlign: isFa ? 'right' : 'left',
+              }}
+            >
+              {trackingEnv?.isLikelySleeping || partner.isLikelySleeping
+                ? isFa
+                  ? 'در حال استراحت (برآورد هوشمند)'
+                  : 'Resting now · Smart Sleep API'
+                : sleepSessions.length > 0
+                  ? isFa
+                    ? `${sleepSessions.length} رکورد ثبت‌شده (شبانه و روزانه)`
+                    : `${sleepSessions.length} logs · Day & night detection`
+                  : isFa
+                    ? 'پایش خودکار خواب شب و چرت روزانه'
+                    : 'Auto day & night rest tracking'}
+            </Text>
+          </View>
+          <ChevronRight size={18} color={theme.colors.champagne} />
+        </SnappyPressable>
+
         {/* Clean 2x2 Visual Grid — icon + title + one live preview value */}
         <View style={styles.grid}>
           {/* 1. Fancy Sticky Note */}
@@ -242,20 +282,24 @@ export default function HubTabScreen() {
               <StickyNote size={18} color={noteColor.accent} />
               <ChevronRight size={15} color={noteColor.accent} />
             </View>
-            <Text
-              numberOfLines={2}
-              style={{
-                color: noteColor.text,
-                fontSize: 14,
-                lineHeight: 19,
-                fontFamily: noteFont.fontFamily,
-                fontStyle: noteFont.fontStyle,
-                textAlign: isFa ? 'right' : 'left',
-                flex: 1,
-              }}
-            >
-              {stickyNote?.text?.trim() || (isFa ? 'نوشتن یادداشت' : 'Write a note')}
-            </Text>
+            {stickyNote?.drawingJson ? (
+              <DrawingPreview drawingJson={stickyNote.drawingJson} height={54} />
+            ) : (
+              <Text
+                numberOfLines={2}
+                style={{
+                  color: noteColor.text,
+                  fontSize: 14,
+                  lineHeight: 19,
+                  fontFamily: noteFont.fontFamily,
+                  fontStyle: noteFont.fontStyle,
+                  textAlign: isFa ? 'right' : 'left',
+                  flex: 1,
+                }}
+              >
+                {stickyNote?.text?.trim() || (isFa ? 'نوشتن یا نقاشی' : 'Write or draw')}
+              </Text>
+            )}
             <Text style={{ color: noteColor.accent, fontSize: 11.5, fontWeight: '800' }}>
               {isFa ? 'یادداشت' : 'Note'}
             </Text>
@@ -374,30 +418,8 @@ export default function HubTabScreen() {
           </SnappyPressable>
         </View>
 
-        {/* Clean Compact Rows */}
+        {/* Privacy & Sharing row */}
         <View style={[styles.listCard, { backgroundColor: theme.colors.surface, borderColor: theme.colors.border }]}>
-          <SnappyPressable
-            onPress={() => router.push('/(tabs)/sleep')}
-            style={[styles.listRow, isFa && { flexDirection: 'row-reverse' }]}
-          >
-            <View style={[styles.rowIcon, { backgroundColor: theme.colors.champagneSubtle }]}>
-              <Moon size={17} color={theme.colors.champagne} />
-            </View>
-            <Text style={[styles.rowTitle, { color: theme.colors.primaryText, fontFamily: fontForLang(language, 'semibold'), textAlign: isFa ? 'right' : 'left' }]}>
-              {isFa ? 'خواب و ریتم' : 'Sleep & Rhythm'}
-            </Text>
-            <Text style={{ color: theme.colors.secondaryText, fontSize: 12 }}>
-              {sleepSessions.length > 0
-                ? `${sleepSessions.length} ${isFa ? 'شب' : 'logs'}`
-                : isFa
-                  ? 'مشاهده'
-                  : 'View'}
-            </Text>
-            <ChevronRight size={16} color={theme.colors.muted} />
-          </SnappyPressable>
-
-          <View style={[styles.divider, { backgroundColor: theme.colors.border }]} />
-
           <SnappyPressable
             onPress={() => router.push('/privacy')}
             style={[styles.listRow, isFa && { flexDirection: 'row-reverse' }]}
@@ -406,7 +428,7 @@ export default function HubTabScreen() {
               <Shield size={17} color={theme.colors.success} />
             </View>
             <Text style={[styles.rowTitle, { color: theme.colors.primaryText, fontFamily: fontForLang(language, 'semibold'), textAlign: isFa ? 'right' : 'left' }]}>
-              {isFa ? 'حریم خصوصی' : 'Privacy & Sharing'}
+              {isFa ? 'حریم خصوصی و اشتراک' : 'Privacy & Sharing'}
             </Text>
             <View
               style={[
@@ -428,28 +450,6 @@ export default function HubTabScreen() {
                 {privacyBadge}
               </Text>
             </View>
-            <ChevronRight size={16} color={theme.colors.muted} />
-          </SnappyPressable>
-
-          <View style={[styles.divider, { backgroundColor: theme.colors.border }]} />
-
-          <SnappyPressable
-            onPress={() => router.push('/(tabs)/history')}
-            style={[styles.listRow, isFa && { flexDirection: 'row-reverse' }]}
-          >
-            <View style={[styles.rowIcon, { backgroundColor: theme.colors.accentSubtle }]}>
-              <Route size={17} color={theme.colors.primaryAccent} />
-            </View>
-            <Text style={[styles.rowTitle, { color: theme.colors.primaryText, fontFamily: fontForLang(language, 'semibold'), textAlign: isFa ? 'right' : 'left' }]}>
-              {isFa ? 'خلاصه مسیرها' : 'Recap'}
-            </Text>
-            <Text style={{ color: theme.colors.secondaryText, fontSize: 12 }}>
-              {recap.trips > 0
-                ? `${recap.trips} · ${recap.totalKm} km`
-                : recap.movingMin > 0
-                  ? formatDurationMinutes(recap.movingMin, language)
-                  : '—'}
-            </Text>
             <ChevronRight size={16} color={theme.colors.muted} />
           </SnappyPressable>
         </View>
@@ -487,6 +487,22 @@ const styles = StyleSheet.create({
     paddingHorizontal: 13,
     paddingVertical: 10,
     borderRadius: 14,
+  },
+  sleepCard: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 13,
+    borderRadius: 22,
+    borderWidth: 1.2,
+    paddingHorizontal: 15,
+    paddingVertical: 14,
+  },
+  sleepIconWrap: {
+    width: 44,
+    height: 44,
+    borderRadius: 15,
+    alignItems: 'center',
+    justifyContent: 'center',
   },
   grid: {
     flexDirection: 'row',

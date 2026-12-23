@@ -10,12 +10,13 @@ import {
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useRouter } from 'expo-router';
-import { ArrowLeft, Check, Palette, Sparkles, Type } from 'lucide-react-native';
+import { ArrowLeft, Check, Palette, PenTool, Sparkles, Type } from 'lucide-react-native';
 import { useTheme } from '../../src/theme/ThemeProvider';
 import { useAppStore } from '../../src/stores/useAppStore';
 import { SurfaceCard } from '../../src/components/SurfaceCard';
 import { SnappyPressable } from '../../src/components/SnappyPressable';
 import { fontForLang } from '../../src/i18n/translations';
+import { DrawingCanvas, DrawingPreview } from '../../src/features/hub/DrawingCanvas';
 import {
   getNoteColor,
   getNoteFont,
@@ -43,6 +44,9 @@ export default function FancyNoteScreen() {
   const [text, setText] = useState(stickyNote?.text ?? '');
   const [fontStyle, setFontStyle] = useState<NoteFontStyle>(stickyNote?.fontStyle ?? 'love');
   const [themeColor, setThemeColor] = useState<NoteThemeColor>(stickyNote?.themeColor ?? 'rose');
+  const [drawingJson, setDrawingJson] = useState<string>(stickyNote?.drawingJson ?? '');
+  const [mode, setMode] = useState<'write' | 'draw'>('write');
+  const [isDrawing, setIsDrawing] = useState(false);
   const [savedMsg, setSavedMsg] = useState<string | null>(null);
 
   useEffect(() => {
@@ -50,6 +54,7 @@ export default function FancyNoteScreen() {
       setText(stickyNote.text ?? '');
       if (stickyNote.fontStyle) setFontStyle(stickyNote.fontStyle);
       if (stickyNote.themeColor) setThemeColor(stickyNote.themeColor);
+      if (stickyNote.drawingJson !== undefined) setDrawingJson(stickyNote.drawingJson ?? '');
     }
   }, [stickyNote?.updatedAt]);
 
@@ -64,6 +69,7 @@ export default function FancyNoteScreen() {
       text.trim(),
       fontStyle,
       themeColor,
+      drawingJson,
     );
     if (saved) {
       setCoupleHubData({ stickyNote: saved });
@@ -99,7 +105,44 @@ export default function FancyNoteScreen() {
         </View>
       </View>
 
-      <ScrollView contentContainerStyle={styles.content} showsVerticalScrollIndicator={false}>
+      <ScrollView
+        scrollEnabled={!isDrawing}
+        contentContainerStyle={styles.content}
+        showsVerticalScrollIndicator={false}
+      >
+        {/* Write | Draw Mode Switcher */}
+        <View
+          style={[
+            styles.modeBar,
+            { backgroundColor: theme.colors.surface, borderColor: theme.colors.border },
+          ]}
+        >
+          <Pressable
+            onPress={() => setMode('write')}
+            style={[
+              styles.modeBtn,
+              mode === 'write' && { backgroundColor: theme.colors.accentSubtle },
+            ]}
+          >
+            <Type size={15} color={mode === 'write' ? theme.colors.primaryAccent : theme.colors.secondaryText} />
+            <Text style={{ color: mode === 'write' ? theme.colors.primaryAccent : theme.colors.secondaryText, fontWeight: '700', fontSize: 13 }}>
+              {isFa ? 'نوشتن' : 'Write'}
+            </Text>
+          </Pressable>
+          <Pressable
+            onPress={() => setMode('draw')}
+            style={[
+              styles.modeBtn,
+              mode === 'draw' && { backgroundColor: theme.colors.accentSubtle },
+            ]}
+          >
+            <PenTool size={15} color={mode === 'draw' ? theme.colors.primaryAccent : theme.colors.secondaryText} />
+            <Text style={{ color: mode === 'draw' ? theme.colors.primaryAccent : theme.colors.secondaryText, fontWeight: '700', fontSize: 13 }}>
+              {isFa ? 'نقاشی' : 'Draw'}
+            </Text>
+          </Pressable>
+        </View>
+
         {/* Live Styled Card Preview (matches the Android Note Widget) */}
         <View
           style={[
@@ -116,33 +159,54 @@ export default function FancyNoteScreen() {
               {isFa ? 'پیش‌نمایش ویجت' : 'WIDGET PREVIEW'}
             </Text>
           </View>
-          <TextInput
-            value={text}
-            onChangeText={setText}
-            multiline
-            maxLength={280}
-            placeholder={
-              isFa
-                ? 'یه یادداشت شیرین برای همسفرت بنویس…'
-                : 'Write something sweet for your partner…'
-            }
-            placeholderTextColor={activeColor.accent + '99'}
-            style={{
-              color: activeColor.text,
-              fontSize: 22,
-              lineHeight: 31,
-              minHeight: 110,
-              textAlignVertical: 'top',
-              fontFamily: activeFont.fontFamily,
-              fontStyle: activeFont.fontStyle,
-              letterSpacing: activeFont.letterSpacing,
-              textAlign: isFa ? 'right' : 'left',
-              marginTop: 8,
-            }}
-          />
-          <Text style={{ color: activeColor.accent, fontSize: 11, textAlign: 'right' }}>
-            {text.length} / 280
-          </Text>
+          {mode === 'write' ? (
+            <>
+              <TextInput
+                value={text}
+                onChangeText={setText}
+                multiline
+                maxLength={280}
+                placeholder={
+                  isFa
+                    ? 'یه یادداشت شیرین برای همسفرت بنویس…'
+                    : 'Write something sweet for your partner…'
+                }
+                placeholderTextColor={activeColor.accent + '99'}
+                style={{
+                  color: activeColor.text,
+                  fontSize: 22,
+                  lineHeight: 31,
+                  minHeight: 88,
+                  textAlignVertical: 'top',
+                  fontFamily: activeFont.fontFamily,
+                  fontStyle: activeFont.fontStyle,
+                  letterSpacing: activeFont.letterSpacing,
+                  textAlign: isFa ? 'right' : 'left',
+                  marginTop: 8,
+                }}
+              />
+              {drawingJson ? (
+                <DrawingPreview drawingJson={drawingJson} height={74} style={{ marginTop: 6 }} />
+              ) : null}
+              <Text style={{ color: activeColor.accent, fontSize: 11, textAlign: 'right' }}>
+                {text.length} / 280
+              </Text>
+            </>
+          ) : (
+            <View style={{ marginTop: 10 }}>
+              <DrawingCanvas
+                value={drawingJson}
+                onChange={setDrawingJson}
+                backgroundColor={activeColor.bg}
+                borderColor={activeColor.border}
+                accentColor={activeColor.accent}
+                textColor={activeColor.text}
+                mutedColor={activeColor.accent + 'AA'}
+                isFa={isFa}
+                onDrawingActiveChange={setIsDrawing}
+              />
+            </View>
+          )}
         </View>
 
         {/* Font Picker */}
@@ -263,6 +327,22 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
   },
   title: { fontSize: 21, lineHeight: 27 },
+  modeBar: {
+    flexDirection: 'row',
+    borderRadius: 14,
+    borderWidth: 1,
+    padding: 4,
+    gap: 6,
+  },
+  modeBtn: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 7,
+    paddingVertical: 9,
+    borderRadius: 10,
+  },
   content: { padding: 16, gap: 14, paddingBottom: 48 },
   previewCard: {
     borderRadius: 24,

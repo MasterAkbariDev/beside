@@ -506,6 +506,7 @@ export interface StickyNoteData {
   updatedAt: string;
   fontStyle?: NoteFontStyle;
   themeColor?: NoteThemeColor;
+  drawingJson?: string;
 }
 
 export async function apiGetStickyNote(
@@ -525,14 +526,19 @@ export async function apiPutStickyNote(
   text: string,
   fontStyle: NoteFontStyle = 'modern',
   themeColor: NoteThemeColor = 'rose',
+  drawingJson?: string,
 ): Promise<StickyNoteData | null> {
+  const body: Record<string, unknown> = { text, fontStyle, themeColor };
+  if (drawingJson !== undefined) {
+    body.drawingJson = drawingJson;
+  }
   const res = await fetch(`${baseUrl}/v1/notes/sticky`, {
     method: 'PUT',
     headers: {
       'Content-Type': 'application/json',
       Authorization: `Bearer ${accessToken}`,
     },
-    body: JSON.stringify({ text, fontStyle, themeColor }),
+    body: JSON.stringify(body),
   });
   if (!res.ok) return null;
   return (await res.json()) as StickyNoteData;

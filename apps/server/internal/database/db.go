@@ -219,6 +219,7 @@ func migrate(db *sql.DB) error {
 		`ALTER TABLE app_versions ADD COLUMN runtime_version TEXT NOT NULL DEFAULT '';`,
 		`ALTER TABLE pair_notes ADD COLUMN font_style TEXT NOT NULL DEFAULT 'modern';`,
 		`ALTER TABLE pair_notes ADD COLUMN theme_color TEXT NOT NULL DEFAULT 'rose';`,
+		`ALTER TABLE pair_notes ADD COLUMN drawing_json TEXT NOT NULL DEFAULT '';`,
 		`ALTER TABLE pair_countdowns ADD COLUMN repeat TEXT NOT NULL DEFAULT 'none';`,
 	}
 	for _, s := range alterStmts {

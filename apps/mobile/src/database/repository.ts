@@ -714,3 +714,28 @@ export async function listTimelineForDate(
     a.startTime.localeCompare(b.startTime),
   );
 }
+
+export async function getCachedMapStyle(
+  db: SqliteExecutor,
+  mode: string,
+): Promise<{ styleJson: string; updatedAt: number } | null> {
+  const row = await db.getFirstAsync<{ style_json: string; updated_at: number }>(
+    'SELECT style_json, updated_at FROM map_style_cache WHERE mode = ?;',
+    [mode],
+  );
+  if (!row?.style_json) return null;
+  return { styleJson: row.style_json, updatedAt: row.updated_at };
+}
+
+export async function saveCachedMapStyle(
+  db: SqliteExecutor,
+  mode: string,
+  styleJson: string,
+  updatedAt = Date.now(),
+): Promise<void> {
+  await db.runAsync(
+    `INSERT OR REPLACE INTO map_style_cache (mode, style_json, updated_at)
+     VALUES (?, ?, ?);`,
+    [mode, styleJson, updatedAt],
+  );
+}

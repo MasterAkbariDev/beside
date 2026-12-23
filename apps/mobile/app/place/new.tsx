@@ -203,6 +203,7 @@ export default function NewPlaceScreen() {
               },
             ]}
           >
+          {styleUrl ? (
           <Map
             style={StyleSheet.absoluteFill}
             mapStyle={styleUrl}
@@ -259,6 +260,7 @@ export default function NewPlaceScreen() {
               </Marker>
             ) : null}
           </Map>
+          ) : null}
           <View
             pointerEvents="none"
             style={{
@@ -523,6 +525,7 @@ export default function NewPlaceScreen() {
         onRequestClose={() => setMapMaximized(false)}
       >
         <View style={{ flex: 1, backgroundColor: theme.colors.background }}>
+          {styleUrl ? (
           <Map
             style={StyleSheet.absoluteFill}
             mapStyle={styleUrl}
@@ -577,6 +580,7 @@ export default function NewPlaceScreen() {
               </Marker>
             ) : null}
           </Map>
+          ) : null}
           <View
             pointerEvents="none"
             style={{

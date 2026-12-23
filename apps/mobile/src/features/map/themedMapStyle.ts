@@ -1,6 +1,9 @@
 import { useEffect, useState } from 'react';
 import { ResolvedThemeMode, ThemePresetId, createTheme } from '../../theme/tokens';
 import { MAPLIBRE_STYLE_URLS } from './mapStyles';
+import { getDatabase } from '../../database/client';
+import { getCachedMapStyle, saveCachedMapStyle } from '../../database/repository';
+import { SqliteExecutor } from '../../database/migrations';
 
 interface StyleLayer {
   id: string;
@@ -15,17 +18,42 @@ export interface MapLibreStyleDoc {
   [key: string]: unknown;
 }
 
+const STYLE_CACHE_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000;
 const cachedBaseStyles: Partial<Record<ResolvedThemeMode, MapLibreStyleDoc>> = {};
+const cachedHarmonizedStrings: Record<string, string> = {};
 const inflightBaseStyles: Partial<Record<ResolvedThemeMode, Promise<MapLibreStyleDoc | null>>> = {};
 
-async function loadBaseStyle(mode: ResolvedThemeMode, url: string): Promise<MapLibreStyleDoc | null> {
-  if (cachedBaseStyles[mode]) return cachedBaseStyles[mode]!;
+export function __getCachedHarmonizedStyle(
+  mode: ResolvedThemeMode,
+  enable3DBuildings = false,
+  preset: ThemePresetId = 'midnight',
+): string | null {
+  const key = `${mode}:${enable3DBuildings ? 1 : 0}:${preset}`;
+  return cachedHarmonizedStrings[key] ?? null;
+}
+
+export function __resetMapStyleCacheForTests(): void {
+  delete cachedBaseStyles.dark;
+  delete cachedBaseStyles.light;
+  for (const k of Object.keys(cachedHarmonizedStrings)) {
+    delete cachedHarmonizedStrings[k];
+  }
+}
+
+async function fetchAndPersistBaseStyle(
+  mode: ResolvedThemeMode,
+  url: string,
+): Promise<MapLibreStyleDoc | null> {
   if (!inflightBaseStyles[mode]) {
     inflightBaseStyles[mode] = fetch(url)
       .then(async (res) => {
         if (!res.ok) return null;
-        const json = (await res.json()) as MapLibreStyleDoc;
+        const text = await res.text();
+        const json = JSON.parse(text) as MapLibreStyleDoc;
         cachedBaseStyles[mode] = json;
+        getDatabase()
+          .then((db) => saveCachedMapStyle(db as unknown as SqliteExecutor, mode, text))
+          .catch(() => {});
         return json;
       })
       .catch(() => null)
@@ -34,6 +62,27 @@ async function loadBaseStyle(mode: ResolvedThemeMode, url: string): Promise<MapL
       });
   }
   return inflightBaseStyles[mode]!;
+}
+
+async function loadBaseStyle(mode: ResolvedThemeMode, url: string): Promise<MapLibreStyleDoc | null> {
+  if (cachedBaseStyles[mode]) return cachedBaseStyles[mode]!;
+  // Try persistent SQLite cache first so cold app launches render immediately with zero double-reload.
+  try {
+    const db = await getDatabase();
+    const cached = await getCachedMapStyle(db as unknown as SqliteExecutor, mode);
+    if (cached?.styleJson) {
+      const parsed = JSON.parse(cached.styleJson) as MapLibreStyleDoc;
+      cachedBaseStyles[mode] = parsed;
+      if (Date.now() - cached.updatedAt > STYLE_CACHE_MAX_AGE_MS) {
+        // Refresh in background for future opens without swapping the live map style.
+        fetchAndPersistBaseStyle(mode, url).catch(() => {});
+      }
+      return parsed;
+    }
+  } catch {
+    // SQLite may be unavailable in tests or early boot; fall through to network fetch.
+  }
+  return fetchAndPersistBaseStyle(mode, url);
 }
 
 function mixHex(a: string, b: string, t: number): string {
@@ -162,17 +211,41 @@ export function useThemedMapStyle(
   preset: ThemePresetId = 'midnight',
 ): string {
   const fallbackUrl = MAPLIBRE_STYLE_URLS[mode];
-  const [styleValue, setStyleValue] = useState<string>(fallbackUrl);
+  const cacheKey = `${mode}:${enable3DBuildings ? 1 : 0}:${preset}`;
+  const getInitial = (): string => {
+    if (cachedHarmonizedStrings[cacheKey]) return cachedHarmonizedStrings[cacheKey];
+    if (cachedBaseStyles[mode]) {
+      const harmonizedStr = JSON.stringify(
+        harmonizeMapStyle(cachedBaseStyles[mode]!, mode, enable3DBuildings, preset),
+      );
+      cachedHarmonizedStrings[cacheKey] = harmonizedStr;
+      return harmonizedStr;
+    }
+    return '';
+  };
+
+  const [styleValue, setStyleValue] = useState<string>(getInitial);
 
   useEffect(() => {
+    const syncCached = getInitial();
+    if (syncCached) {
+      setStyleValue((prev) => (prev === syncCached ? prev : syncCached));
+      return;
+    }
     let active = true;
     const load = async () => {
       try {
         const base = await loadBaseStyle(mode, fallbackUrl);
-        if (!base) return;
-        const harmonized = harmonizeMapStyle(base, mode, enable3DBuildings, preset);
+        if (!base) {
+          if (active) setStyleValue(fallbackUrl);
+          return;
+        }
+        const harmonizedStr = JSON.stringify(
+          harmonizeMapStyle(base, mode, enable3DBuildings, preset),
+        );
+        cachedHarmonizedStrings[cacheKey] = harmonizedStr;
         if (active) {
-          setStyleValue(JSON.stringify(harmonized));
+          setStyleValue((prev) => (prev === harmonizedStr ? prev : harmonizedStr));
         }
       } catch {
         if (active) setStyleValue(fallbackUrl);
@@ -182,7 +255,7 @@ export function useThemedMapStyle(
     return () => {
       active = false;
     };
-  }, [mode, fallbackUrl, enable3DBuildings, preset]);
+  }, [mode, fallbackUrl, enable3DBuildings, preset, cacheKey]);
 
   return styleValue;
 }

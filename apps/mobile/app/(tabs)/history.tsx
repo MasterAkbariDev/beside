@@ -26,7 +26,6 @@ import {
   Layers,
   List,
   MapPin,
-  Moon,
   Pause,
   Play,
   Route,
@@ -417,26 +416,6 @@ export default function HistoryScreen() {
           </Text>
         </View>
 
-        <Pressable
-          onPress={() => router.push('/(tabs)/sleep')}
-          accessibilityLabel={isFa ? 'خواب و ریتم' : 'Sleep & Rhythm'}
-          style={[
-            styles.sleepShortcutBtn,
-            { backgroundColor: theme.colors.surface, borderColor: theme.colors.border },
-          ]}
-        >
-          <Moon size={14} color={theme.colors.champagne} />
-          <Text
-            style={{
-              color: theme.colors.primaryText,
-              fontSize: 11.5,
-              fontFamily: fontForLang(language, 'semibold'),
-            }}
-          >
-            {isFa ? 'خواب' : 'Sleep'}
-          </Text>
-        </Pressable>
-
         <View
           style={[
             styles.modeToggle,
@@ -591,6 +570,7 @@ export default function HistoryScreen() {
               },
             ]}
           >
+            {mapStyleUrl ? (
             <Map
               style={StyleSheet.absoluteFill}
               mapStyle={mapStyleUrl}
@@ -724,6 +704,7 @@ export default function HistoryScreen() {
                 </Marker>
               ) : null}
             </Map>
+            ) : null}
 
             {/* Count indicator pill */}
             <View

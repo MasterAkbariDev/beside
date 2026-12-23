@@ -87,6 +87,7 @@ func (s *Server) userPrivacySettings(uid string) (mode string, radiusM int, quie
 func (s *Server) createSession(uid, deviceLabel string, refreshTTL time.Duration) (string, error) {
 	sid := randomID("ses")
 	now := time.Now().UTC()
+	nowStr := now.Format(time.RFC3339)
 	tokHash := auth.HashOpaqueToken(sid + ":" + uid + ":" + now.Format(time.RFC3339Nano))
 	label := strings.TrimSpace(deviceLabel)
 	if label == "" {
@@ -95,9 +96,14 @@ func (s *Server) createSession(uid, deviceLabel string, refreshTTL time.Duration
 	if len(label) > 80 {
 		label = label[:80]
 	}
+	// Single active session policy: tracking accounts allow only one live device at a time.
+	_, _ = s.DB.Exec(
+		`UPDATE sessions SET revoked_at = ? WHERE user_id = ? AND revoked_at = ''`,
+		nowStr, uid,
+	)
 	_, err := s.DB.Exec(
 		`INSERT INTO sessions (id, user_id, token_hash, device_label, created_at, last_used_at, expires_at, revoked_at) VALUES (?, ?, ?, ?, ?, ?, ?, '')`,
-		sid, uid, tokHash, label, now.Format(time.RFC3339), now.Format(time.RFC3339), now.Add(refreshTTL).Format(time.RFC3339),
+		sid, uid, tokHash, label, nowStr, nowStr, now.Add(refreshTTL).Format(time.RFC3339),
 	)
 	if err != nil {
 		return "", err
@@ -228,7 +234,7 @@ func (s *Server) currentSessionID(r *http.Request) string {
 func (s *Server) handleListSessions(w http.ResponseWriter, r *http.Request, uid string) {
 	currentSID := s.currentSessionID(r)
 	rows, err := s.DB.Query(
-		`SELECT id, device_label, created_at, last_used_at, expires_at, COALESCE(revoked_at, '') FROM sessions WHERE user_id = ? ORDER BY last_used_at DESC LIMIT 50`,
+		`SELECT id, device_label, created_at, last_used_at, expires_at, COALESCE(revoked_at, '') FROM sessions WHERE user_id = ? AND COALESCE(revoked_at, '') = '' ORDER BY last_used_at DESC LIMIT 10`,
 		uid,
 	)
 	if err != nil {
@@ -254,6 +260,18 @@ func (s *Server) handleListSessions(w http.ResponseWriter, r *http.Request, uid 
 			it.IsCurrent = currentSID != "" && it.ID == currentSID
 			out = append(out, it)
 		}
+	}
+	if len(out) == 0 && currentSID == "" {
+		now := time.Now().UTC().Format(time.RFC3339)
+		out = append(out, sessionItem{
+			ID:          "legacy-current",
+			DeviceLabel: "Current device (auto-upgrading)",
+			CreatedAt:   now,
+			LastUsedAt:  now,
+			ExpiresAt:   time.Now().UTC().Add(30 * 24 * time.Hour).Format(time.RFC3339),
+			Revoked:     false,
+			IsCurrent:   true,
+		})
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"sessions": out})
 }
@@ -545,16 +563,30 @@ func (s *Server) handlePoke(w http.ResponseWriter, r *http.Request, uid string) 
 	}
 	var senderName string
 	_ = s.DB.QueryRow(`SELECT name FROM users WHERE id = ?`, uid).Scan(&senderName)
+	pokeID := randomID("poke")
 	now := time.Now().UTC().Format(time.RFC3339)
 	payload, _ := json.Marshal(map[string]any{
-		"id":         randomID("poke"),
+		"id":         pokeID,
 		"senderId":   uid,
 		"senderName": senderName,
 		"message":    msg,
 		"createdAt":  now,
 	})
+	// Persist as a real message so background Android polling delivers a push notification
+	// even when the partner's app is closed or SSE is disconnected.
+	_, _ = s.DB.Exec(
+		`INSERT OR IGNORE INTO messages (id, pair_id, sender_id, text, created_at) VALUES (?, ?, ?, ?, ?)`,
+		pokeID, pairID, uid, "💖 "+msg, now,
+	)
+	msgEvt, _ := json.Marshal(map[string]any{
+		"id":        pokeID,
+		"senderId":  uid,
+		"text":      "💖 " + msg,
+		"createdAt": now,
+	})
 	s.Hub.Publish(pairID, "partner_poke:"+string(payload))
-	writeJSON(w, http.StatusOK, map[string]any{"status": "sent", "createdAt": now})
+	s.Hub.Publish(pairID, "partner_message:"+string(msgEvt))
+	writeJSON(w, http.StatusOK, map[string]any{"status": "sent", "id": pokeID, "createdAt": now})
 }
 
 func normalizeNoteFont(v string) string {
@@ -575,23 +607,84 @@ func normalizeNoteColor(v string) string {
 	}
 }
 
+func sanitizeDrawingJSON(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return ""
+	}
+	if len(trimmed) > 65536 {
+		return ""
+	}
+	var strokes []struct {
+		Color string `json:"color"`
+		Width float64 `json:"width"`
+		D     string `json:"d"`
+	}
+	if err := json.Unmarshal([]byte(trimmed), &strokes); err != nil || len(strokes) == 0 {
+		return ""
+	}
+	if len(strokes) > 120 {
+		strokes = strokes[:120]
+	}
+	type cleanStroke struct {
+		Color string  `json:"color"`
+		Width float64 `json:"width"`
+		D     string  `json:"d"`
+	}
+	out := make([]cleanStroke, 0, len(strokes))
+	for _, st := range strokes {
+		c := strings.TrimSpace(st.Color)
+		if len(c) != 7 || !strings.HasPrefix(c, "#") {
+			c = "#F08A9D"
+		}
+		w := st.Width
+		if w < 1 || w > 24 {
+			w = 4
+		}
+		d := strings.TrimSpace(st.D)
+		if d == "" || len(d) > 8000 {
+			continue
+		}
+		// Allow strictly SVG path digits/commands/spaces/dots/commas/minus
+		valid := true
+		for _, ch := range d {
+			if !strings.ContainsRune("MLQCTZmlqctz0123456789.,- ", ch) {
+				valid = false
+				break
+			}
+		}
+		if valid {
+			out = append(out, cleanStroke{Color: c, Width: w, D: d})
+		}
+	}
+	if len(out) == 0 {
+		return ""
+	}
+	b, err := json.Marshal(out)
+	if err != nil {
+		return ""
+	}
+	return string(b)
+}
+
 func (s *Server) handleGetStickyNote(w http.ResponseWriter, r *http.Request, uid string) {
 	pairID, err := s.getUserPairID(uid)
 	if err != nil {
 		writeJSON(w, http.StatusForbidden, map[string]string{"error": "not paired"})
 		return
 	}
-	var text, updatedBy, updatedAt, fontStyle, themeColor string
+	var text, updatedBy, updatedAt, fontStyle, themeColor, drawingJSON string
 	_ = s.DB.QueryRow(
-		`SELECT text, updated_by, updated_at, COALESCE(NULLIF(font_style, ''), 'modern'), COALESCE(NULLIF(theme_color, ''), 'rose') FROM pair_notes WHERE pair_id = ?`,
+		`SELECT text, updated_by, updated_at, COALESCE(NULLIF(font_style, ''), 'modern'), COALESCE(NULLIF(theme_color, ''), 'rose'), COALESCE(drawing_json, '') FROM pair_notes WHERE pair_id = ?`,
 		pairID,
-	).Scan(&text, &updatedBy, &updatedAt, &fontStyle, &themeColor)
+	).Scan(&text, &updatedBy, &updatedAt, &fontStyle, &themeColor, &drawingJSON)
 	writeJSON(w, http.StatusOK, map[string]any{
-		"text":       text,
-		"updatedBy":  updatedBy,
-		"updatedAt":  updatedAt,
-		"fontStyle":  normalizeNoteFont(fontStyle),
-		"themeColor": normalizeNoteColor(themeColor),
+		"text":        text,
+		"updatedBy":   updatedBy,
+		"updatedAt":   updatedAt,
+		"fontStyle":   normalizeNoteFont(fontStyle),
+		"themeColor":  normalizeNoteColor(themeColor),
+		"drawingJson": drawingJSON,
 	})
 }
 
@@ -602,11 +695,12 @@ func (s *Server) handlePutStickyNote(w http.ResponseWriter, r *http.Request, uid
 		return
 	}
 	var req struct {
-		Text       string `json:"text"`
-		FontStyle  string `json:"fontStyle"`
-		ThemeColor string `json:"themeColor"`
+		Text        string  `json:"text"`
+		FontStyle   string  `json:"fontStyle"`
+		ThemeColor  string  `json:"themeColor"`
+		DrawingJson *string `json:"drawingJson"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 96*1024)).Decode(&req); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid payload"})
 		return
 	}
@@ -616,29 +710,40 @@ func (s *Server) handlePutStickyNote(w http.ResponseWriter, r *http.Request, uid
 	}
 	fontStyle := normalizeNoteFont(req.FontStyle)
 	themeColor := normalizeNoteColor(req.ThemeColor)
+	drawingJSON := ""
+	hasDrawing := 0
+	if req.DrawingJson != nil {
+		hasDrawing = 1
+		drawingJSON = sanitizeDrawingJSON(*req.DrawingJson)
+	}
 	now := time.Now().UTC().Format(time.RFC3339)
 	if _, err := s.DB.Exec(
-		`INSERT INTO pair_notes (pair_id, text, updated_by, updated_at, font_style, theme_color) VALUES (?, ?, ?, ?, ?, ?)
-		 ON CONFLICT(pair_id) DO UPDATE SET text = excluded.text, updated_by = excluded.updated_by, updated_at = excluded.updated_at, font_style = excluded.font_style, theme_color = excluded.theme_color`,
-		pairID, text, uid, now, fontStyle, themeColor,
+		`INSERT INTO pair_notes (pair_id, text, updated_by, updated_at, font_style, theme_color, drawing_json) VALUES (?, ?, ?, ?, ?, ?, ?)
+		 ON CONFLICT(pair_id) DO UPDATE SET text = excluded.text, updated_by = excluded.updated_by, updated_at = excluded.updated_at, font_style = excluded.font_style, theme_color = excluded.theme_color, drawing_json = CASE WHEN ? = 1 THEN excluded.drawing_json ELSE pair_notes.drawing_json END`,
+		pairID, text, uid, now, fontStyle, themeColor, drawingJSON, hasDrawing,
 	); err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "failed to save note"})
 		return
 	}
+	if req.DrawingJson == nil {
+		_ = s.DB.QueryRow(`SELECT COALESCE(drawing_json, '') FROM pair_notes WHERE pair_id = ?`, pairID).Scan(&drawingJSON)
+	}
 	payload, _ := json.Marshal(map[string]any{
-		"text":       text,
-		"updatedBy":  uid,
-		"updatedAt":  now,
-		"fontStyle":  fontStyle,
-		"themeColor": themeColor,
+		"text":        text,
+		"updatedBy":   uid,
+		"updatedAt":   now,
+		"fontStyle":   fontStyle,
+		"themeColor":  themeColor,
+		"drawingJson": drawingJSON,
 	})
 	s.Hub.Publish(pairID, "sticky_note:"+string(payload))
 	writeJSON(w, http.StatusOK, map[string]any{
-		"text":       text,
-		"updatedBy":  uid,
-		"updatedAt":  now,
-		"fontStyle":  fontStyle,
-		"themeColor": themeColor,
+		"text":        text,
+		"updatedBy":   uid,
+		"updatedAt":   now,
+		"fontStyle":   fontStyle,
+		"themeColor":  themeColor,
+		"drawingJson": drawingJSON,
 	})
 }
 
@@ -900,7 +1005,7 @@ func (s *Server) handleDeleteChecklistItem(w http.ResponseWriter, r *http.Reques
 
 func (s *Server) handleListShareLinks(w http.ResponseWriter, r *http.Request, uid string) {
 	rows, err := s.DB.Query(
-		`SELECT id, label, expires_at, COALESCE(revoked_at, ''), created_at FROM share_links WHERE owner_user_id = ? ORDER BY created_at DESC LIMIT 30`,
+		`SELECT id, label, expires_at, COALESCE(revoked_at, ''), created_at FROM share_links WHERE owner_user_id = ? AND COALESCE(revoked_at, '') = '' ORDER BY created_at DESC LIMIT 30`,
 		uid,
 	)
 	if err != nil {
