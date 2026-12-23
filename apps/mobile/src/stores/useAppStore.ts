@@ -293,11 +293,28 @@ function updateTogetherAndWidget() {
       timestamp: m.timestamp,
       isSelf: m.sender === 'self',
     }));
+  const noteUpdatedBy = st.stickyNote?.updatedBy ?? '';
+  const noteAuthorIsSelf = Boolean(noteUpdatedBy && st.authUserId && noteUpdatedBy === st.authUserId);
+  const noteAuthorName = noteAuthorIsSelf ? (st.selfProfile.name || 'You') : (st.partner.name || 'Partner');
+  const noteAuthorInitials = noteAuthorIsSelf
+    ? (st.selfProfile.initials || (st.selfProfile.name || 'Y').slice(0, 1).toUpperCase())
+    : (st.partner.initials || (st.partner.name || 'P').slice(0, 1).toUpperCase());
   setNativeWidgetBundle({
     partnerName: st.partner.name,
     partnerInitials: st.partner.initials,
     partnerOnline: st.partner.isOnline,
+    movementStatus: st.partner.isLikelySleeping
+      ? 'Resting'
+      : st.partner.movementStatus !== 'unknown'
+        ? st.partner.movementStatus.charAt(0).toUpperCase() + st.partner.movementStatus.slice(1)
+        : st.partner.isOnline
+          ? 'Still'
+          : 'Standing by',
+    placeName: st.partner.currentPlaceName ?? '',
     selfName: st.selfProfile.name,
+    selfInitials: st.selfProfile.initials || (st.selfProfile.name || 'Y').slice(0, 1).toUpperCase(),
+    selfMoodEmoji: st.selfProfile.moodEmoji ?? '',
+    selfMoodText: st.selfProfile.moodText ?? '',
     batteryPercent: st.partner.batteryPercent,
     isCharging: st.partner.isCharging,
     networkType: st.partner.networkType,
@@ -309,6 +326,9 @@ function updateTogetherAndWidget() {
     noteFont: st.stickyNote?.fontStyle ?? 'modern',
     noteColor: st.stickyNote?.themeColor ?? 'rose',
     noteDrawingJson: st.stickyNote?.drawingJson ?? '',
+    noteAuthorIsSelf,
+    noteAuthorName,
+    noteAuthorInitials,
     noteUpdatedAt: st.stickyNote?.updatedAt ?? '',
     togetherState: translateTogetherState(res.snapshot.state, st.language),
     distanceText: distText,

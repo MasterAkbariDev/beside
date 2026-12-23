@@ -1,12 +1,12 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- 6. Beside Checklist Widget (3x2) — Progress bar + real checkbox tiles -->
+<!-- 6. Checklist Widget — Borderless midnight-slate gradient + tonal row cards -->
 <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
     android:id="@+id/chk_widget_root"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
-    android:background="@drawable/bg_widget_beside"
+    android:background="@drawable/bg_widget_checklist"
     android:orientation="vertical"
-    android:padding="13dp">
+    android:padding="14dp">
 
     <LinearLayout
         android:layout_width="match_parent"
@@ -18,20 +18,20 @@
             android:layout_width="0dp"
             android:layout_height="wrap_content"
             android:layout_weight="1"
-            android:text="Checklist"
+            android:text="Shared List"
             android:textColor="#FFF6F2F4"
-            android:textSize="13.5sp"
+            android:textSize="14sp"
             android:textStyle="bold" />
 
         <TextView
             android:id="@+id/chk_widget_count"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
-            android:background="@drawable/bg_widget_chip_subtle"
-            android:paddingHorizontal="8dp"
-            android:paddingVertical="2dp"
+            android:background="@drawable/bg_widget_author_sky"
+            android:paddingHorizontal="9dp"
+            android:paddingVertical="3dp"
             android:text="0/0"
-            android:textColor="#FF8DBAE8"
+            android:textColor="#FFD5ECFF"
             android:textSize="10.5sp"
             android:textStyle="bold" />
     </LinearLayout>
@@ -40,8 +40,8 @@
         android:id="@+id/chk_widget_progress"
         style="?android:attr/progressBarStyleHorizontal"
         android:layout_width="match_parent"
-        android:layout_height="5dp"
-        android:layout_marginTop="7dp"
+        android:layout_height="6dp"
+        android:layout_marginTop="8dp"
         android:max="100"
         android:progress="0"
         android:progressDrawable="@drawable/bg_widget_progress_sky" />
@@ -51,16 +51,18 @@
         android:id="@+id/chk_row_1"
         android:layout_width="match_parent"
         android:layout_height="0dp"
-        android:layout_marginTop="8dp"
+        android:layout_marginTop="9dp"
         android:layout_weight="1"
+        android:background="@drawable/bg_widget_chk_row"
         android:gravity="center_vertical"
         android:orientation="horizontal"
+        android:paddingHorizontal="10dp"
         android:visibility="gone">
 
         <TextView
             android:id="@+id/chk_box_1"
-            android:layout_width="16dp"
-            android:layout_height="16dp"
+            android:layout_width="17dp"
+            android:layout_height="17dp"
             android:background="@drawable/bg_widget_check_open"
             android:gravity="center"
             android:text=""
@@ -72,7 +74,7 @@
             android:id="@+id/chk_text_1"
             android:layout_width="0dp"
             android:layout_height="wrap_content"
-            android:layout_marginStart="8dp"
+            android:layout_marginStart="9dp"
             android:layout_weight="1"
             android:ellipsize="end"
             android:maxLines="1"
@@ -85,16 +87,18 @@
         android:id="@+id/chk_row_2"
         android:layout_width="match_parent"
         android:layout_height="0dp"
-        android:layout_marginTop="5dp"
+        android:layout_marginTop="6dp"
         android:layout_weight="1"
+        android:background="@drawable/bg_widget_chk_row"
         android:gravity="center_vertical"
         android:orientation="horizontal"
+        android:paddingHorizontal="10dp"
         android:visibility="gone">
 
         <TextView
             android:id="@+id/chk_box_2"
-            android:layout_width="16dp"
-            android:layout_height="16dp"
+            android:layout_width="17dp"
+            android:layout_height="17dp"
             android:background="@drawable/bg_widget_check_open"
             android:gravity="center"
             android:text=""
@@ -106,7 +110,7 @@
             android:id="@+id/chk_text_2"
             android:layout_width="0dp"
             android:layout_height="wrap_content"
-            android:layout_marginStart="8dp"
+            android:layout_marginStart="9dp"
             android:layout_weight="1"
             android:ellipsize="end"
             android:maxLines="1"
@@ -119,16 +123,18 @@
         android:id="@+id/chk_row_3"
         android:layout_width="match_parent"
         android:layout_height="0dp"
-        android:layout_marginTop="5dp"
+        android:layout_marginTop="6dp"
         android:layout_weight="1"
+        android:background="@drawable/bg_widget_chk_row"
         android:gravity="center_vertical"
         android:orientation="horizontal"
+        android:paddingHorizontal="10dp"
         android:visibility="gone">
 
         <TextView
             android:id="@+id/chk_box_3"
-            android:layout_width="16dp"
-            android:layout_height="16dp"
+            android:layout_width="17dp"
+            android:layout_height="17dp"
             android:background="@drawable/bg_widget_check_open"
             android:gravity="center"
             android:text=""
@@ -140,7 +146,7 @@
             android:id="@+id/chk_text_3"
             android:layout_width="0dp"
             android:layout_height="wrap_content"
-            android:layout_marginStart="8dp"
+            android:layout_marginStart="9dp"
             android:layout_weight="1"
             android:ellipsize="end"
             android:maxLines="1"
@@ -153,16 +159,18 @@
         android:id="@+id/chk_row_4"
         android:layout_width="match_parent"
         android:layout_height="0dp"
-        android:layout_marginTop="5dp"
+        android:layout_marginTop="6dp"
         android:layout_weight="1"
+        android:background="@drawable/bg_widget_chk_row"
         android:gravity="center_vertical"
         android:orientation="horizontal"
+        android:paddingHorizontal="10dp"
         android:visibility="gone">
 
         <TextView
             android:id="@+id/chk_box_4"
-            android:layout_width="16dp"
-            android:layout_height="16dp"
+            android:layout_width="17dp"
+            android:layout_height="17dp"
             android:background="@drawable/bg_widget_check_open"
             android:gravity="center"
             android:text=""
@@ -174,7 +182,7 @@
             android:id="@+id/chk_text_4"
             android:layout_width="0dp"
             android:layout_height="wrap_content"
-            android:layout_marginStart="8dp"
+            android:layout_marginStart="9dp"
             android:layout_weight="1"
             android:ellipsize="end"
             android:maxLines="1"

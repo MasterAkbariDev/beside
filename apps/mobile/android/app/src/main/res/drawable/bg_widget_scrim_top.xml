@@ -4,7 +4,4 @@
         android:angle="270"
         android:startColor="#AA16131F"
         android:endColor="#0016131F" />
-    <corners
-        android:topLeftRadius="24dp"
-        android:topRightRadius="24dp" />
 </shape>

@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
+  createStampStroke,
+  findStrokeIndexAtPoint,
   parseDrawingJson,
   serializeDrawing,
   MAX_STROKES,
@@ -30,6 +32,21 @@ describe('v1.1.0 features & regressions', () => {
     expect(parsed[0].color).toBe('#F08A9D');
     expect(serializeDrawing(parsed)).toContain('M10 10');
     expect(serializeDrawing([])).toBe('');
+  });
+
+  it('supports stroke hit-testing for eraser and generates valid vector stamps', () => {
+    const strokes = [
+      { color: '#F08A9D', width: 4, d: 'M10 10L50 10' },
+      { color: '#72D6B0', width: 4, d: 'M200 120L240 120' },
+    ];
+    expect(findStrokeIndexAtPoint(strokes, 12, 12, 14)).toBe(0);
+    expect(findStrokeIndexAtPoint(strokes, 238, 118, 14)).toBe(1);
+    expect(findStrokeIndexAtPoint(strokes, 120, 60, 10)).toBe(-1);
+
+    const heart = createStampStroke('heart', '#F08A9D', 4, 0);
+    expect(heart).not.toBeNull();
+    expect(heart!.color).toMatch(/^#[0-9a-fA-F]{6}$/);
+    expect(parseDrawingJson(JSON.stringify([heart]))).toHaveLength(1);
   });
 
   it('caps drawing strokes to MAX_STROKES', () => {

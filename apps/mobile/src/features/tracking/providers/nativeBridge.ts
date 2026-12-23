@@ -231,7 +231,12 @@ export async function setNativeWidgetBundle(payload: {
   partnerName: string;
   partnerInitials?: string;
   partnerOnline?: boolean;
+  movementStatus?: string;
+  placeName?: string;
   selfName?: string;
+  selfInitials?: string;
+  selfMoodEmoji?: string;
+  selfMoodText?: string;
   batteryPercent?: number;
   isCharging?: boolean;
   networkType?: string;
@@ -243,6 +248,9 @@ export async function setNativeWidgetBundle(payload: {
   noteFont: string;
   noteColor: string;
   noteDrawingJson?: string;
+  noteAuthorIsSelf?: boolean;
+  noteAuthorName?: string;
+  noteAuthorInitials?: string;
   noteUpdatedAt?: string;
   togetherState: string;
   distanceText: string;

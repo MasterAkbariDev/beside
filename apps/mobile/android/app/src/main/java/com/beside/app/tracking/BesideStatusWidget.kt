@@ -5,6 +5,7 @@ import android.appwidget.AppWidgetManager
 import android.appwidget.AppWidgetProvider
 import android.content.ComponentName
 import android.content.Context
+import android.os.Build
 import android.os.Bundle
 import android.util.TypedValue
 import android.view.View
@@ -13,9 +14,8 @@ import com.beside.app.R
 import java.util.Locale
 
 /**
- * Glanceable Midnight Twilight Rose home-screen widget displaying avatar, online dot,
- * cached partner status, battery progress bar & charging state, accurate Wi-Fi/cellular/offline
- * icon, freshness pill, together distance, and optional sticky note.
+ * Borderless Midnight Twilight Rose home-screen status widget.
+ * Dynamically adapts across Compact (2x1), Medium (4x2), and Large (4x3) sizes.
  */
 class BesideStatusWidget : AppWidgetProvider() {
 
@@ -45,10 +45,8 @@ class BesideStatusWidget : AppWidgetProvider() {
         val manager = AppWidgetManager.getInstance(context)
         val cn = ComponentName(context, BesideStatusWidget::class.java)
         val ids = manager.getAppWidgetIds(cn)
-        if (ids.isNotEmpty()) {
-          for (id in ids) {
-            updateWidget(context, manager, id)
-          }
+        for (id in ids) {
+          updateWidget(context, manager, id)
         }
       } catch (_: Exception) {
         // Ignore if widget host is unavailable
@@ -61,6 +59,10 @@ class BesideStatusWidget : AppWidgetProvider() {
       appWidgetId: Int
     ) {
       val views = RemoteViews(context.packageName, R.layout.widget_beside_status)
+      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+        views.setBoolean(R.id.widget_root, "setClipToOutline", true)
+      }
+
       val banner = BesideBackgroundPrefs.getWidgetSnapshot(context)
       val bundle = BesideBackgroundPrefs.getWidgetBundle(context)
 
@@ -74,32 +76,41 @@ class BesideStatusWidget : AppWidgetProvider() {
       val batFromText = Regex("(\\d+)").find(banner.batteryText)?.groupValues?.getOrNull(1)?.toIntOrNull() ?: -1
       val batPct = if (batFromBundle in 0..100) batFromBundle else batFromText
       val isCharging = bundle.optBoolean("isCharging", banner.isCharging)
+      val movementLabel = bundle.optString("movementStatus", "").ifBlank {
+        if (isOnline) "Still" else "Standing by"
+      }
+      val placeName = bundle.optString("placeName", "")
+
+      val togetherLabel = bundle.optString("togetherState", banner.togetherState)
+        .takeIf { it.isNotBlank() && it != "Unknown" && it != "نامشخص" }
+      val statusSubtitle = when {
+        placeName.isNotBlank() -> "$placeName · $movementLabel"
+        banner.statusText.isNotBlank() &&
+          !banner.statusText.equals("Unavailable", ignoreCase = true) &&
+          !banner.statusText.equals("Unknown", ignoreCase = true) &&
+          !banner.statusText.contains("Open Beside", ignoreCase = true) -> banner.statusText
+        togetherLabel != null -> togetherLabel
+        isOnline -> movementLabel
+        else -> "Last check-in"
+      }
 
       views.setTextViewText(R.id.widget_initials, initials)
       views.setImageViewResource(
         R.id.widget_online_dot,
         if (isOnline) R.drawable.bg_widget_dot_online else R.drawable.bg_widget_dot_offline
       )
-      val togetherLabel = bundle.optString("togetherState", banner.togetherState)
-        .takeIf { it.isNotBlank() && it != "Unknown" && it != "نامشخص" }
-      val statusSubtitle = when {
-        banner.statusText.isNotBlank() &&
-          !banner.statusText.equals("Unavailable", ignoreCase = true) &&
-          !banner.statusText.equals("Unknown", ignoreCase = true) &&
-          !banner.statusText.contains("Open Beside", ignoreCase = true) -> banner.statusText
-        togetherLabel != null -> togetherLabel
-        isOnline -> "Online"
-        else -> "Offline"
-      }
       views.setTextViewText(R.id.widget_title, title)
       views.setTextViewText(R.id.widget_status, statusSubtitle)
-      views.setTextViewText(R.id.widget_time, banner.timeText)
-      views.setTextViewText(
-        R.id.widget_bat_text,
-        if (batPct in 0..100) "$batPct%" else banner.batteryText
-      )
+      views.setTextViewText(R.id.widget_time, banner.timeText.ifBlank { "—" })
+
+      val batLabel = when {
+        batPct in 0..100 && isCharging -> "$batPct% · Charging"
+        batPct in 0..100 -> "$batPct%"
+        else -> "—"
+      }
+      views.setTextViewText(R.id.widget_bat_text, batLabel)
       views.setProgressBar(R.id.widget_bat_bar, 100, batPct.coerceIn(0, 100), false)
-      views.setTextViewText(R.id.widget_net_text, banner.netText)
+      views.setTextViewText(R.id.widget_net_text, banner.netText.ifBlank { if (isOnline) "Online" else "Offline" })
 
       val batRes = if (isCharging) R.drawable.ic_notif_charging else R.drawable.ic_notif_battery
       views.setImageViewResource(R.id.widget_bat_icon, batRes)
@@ -111,36 +122,55 @@ class BesideStatusWidget : AppWidgetProvider() {
         else -> R.drawable.ic_notif_cellular
       }
       views.setImageViewResource(R.id.widget_net_icon, netRes)
+      views.setImageViewResource(R.id.widget_compact_net, netRes)
+      views.setTextViewText(
+        R.id.widget_compact_bat,
+        if (batPct in 0..100) "${if (isCharging) "⚡" else ""}$batPct%" else "—"
+      )
 
       val togetherParts = listOf(banner.togetherState, banner.distanceText)
         .filter { it.isNotBlank() && it != "Unknown" && it != "نامشخص" }
-      views.setTextViewText(
-        R.id.widget_together,
-        if (togetherParts.isNotEmpty()) togetherParts.joinToString(" · ") else "Beside"
-      )
+      val togetherText = if (togetherParts.isNotEmpty()) togetherParts.joinToString(" · ") else "Beside"
+      views.setTextViewText(R.id.widget_together, togetherText)
+
+      // Populate large 4x3 metric tiles
+      views.setTextViewText(R.id.widget_lg_bat, batLabel)
+      views.setTextViewText(R.id.widget_lg_net, banner.netText.ifBlank { if (isOnline) "Online" else "Offline" })
+      views.setTextViewText(R.id.widget_lg_move, if (placeName.isNotBlank()) "$movementLabel · $placeName" else movementLabel)
+      views.setTextViewText(R.id.widget_lg_dist, togetherText)
 
       val opts = manager.getAppWidgetOptions(appWidgetId)
-      val minW = opts.getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_WIDTH, 250)
       val minH = opts.getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_HEIGHT, 110)
-      val isCompactH = minH < 95
-      val isCompactW = minW < 185
+      val minW = opts.getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_WIDTH, 250)
 
-      views.setTextViewTextSize(
-        R.id.widget_title,
-        TypedValue.COMPLEX_UNIT_SP,
-        if (isCompactW || isCompactH) 13f else if (minW >= 320 && minH >= 150) 18f else 15.5f
-      )
-      views.setTextViewTextSize(
-        R.id.widget_status,
-        TypedValue.COMPLEX_UNIT_SP,
-        if (isCompactH) 11f else 12.5f
-      )
-      views.setViewVisibility(R.id.widget_net_text, if (isCompactW) View.GONE else View.VISIBLE)
+      val isCompact = minH < 96
+      val isLarge = minH >= 165 && minW >= 220
 
-      if (banner.stickyNote.isNotBlank() && !isCompactH) {
-        views.setTextViewText(R.id.widget_note, "“${banner.stickyNote}”")
-        views.setViewVisibility(R.id.widget_note, View.VISIBLE)
+      if (isCompact) {
+        views.setViewVisibility(R.id.widget_compact_stats, View.VISIBLE)
+        views.setViewVisibility(R.id.widget_time, View.GONE)
+        views.setViewVisibility(R.id.widget_medium_section, View.GONE)
+        views.setViewVisibility(R.id.widget_large_grid, View.GONE)
+        views.setViewVisibility(R.id.widget_note, View.GONE)
+        views.setTextViewTextSize(R.id.widget_title, TypedValue.COMPLEX_UNIT_SP, 14f)
+      } else if (isLarge) {
+        views.setViewVisibility(R.id.widget_compact_stats, View.GONE)
+        views.setViewVisibility(R.id.widget_time, View.VISIBLE)
+        views.setViewVisibility(R.id.widget_medium_section, View.GONE)
+        views.setViewVisibility(R.id.widget_large_grid, View.VISIBLE)
+        views.setTextViewTextSize(R.id.widget_title, TypedValue.COMPLEX_UNIT_SP, 17f)
+        if (banner.stickyNote.isNotBlank()) {
+          views.setTextViewText(R.id.widget_note, "●  “${banner.stickyNote}”")
+          views.setViewVisibility(R.id.widget_note, View.VISIBLE)
+        } else {
+          views.setViewVisibility(R.id.widget_note, View.GONE)
+        }
       } else {
+        views.setViewVisibility(R.id.widget_compact_stats, View.GONE)
+        views.setViewVisibility(R.id.widget_time, View.VISIBLE)
+        views.setViewVisibility(R.id.widget_medium_section, View.VISIBLE)
+        views.setViewVisibility(R.id.widget_large_grid, View.GONE)
+        views.setTextViewTextSize(R.id.widget_title, TypedValue.COMPLEX_UNIT_SP, 16f)
         views.setViewVisibility(R.id.widget_note, View.GONE)
       }
 

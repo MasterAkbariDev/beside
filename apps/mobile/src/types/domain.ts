@@ -48,6 +48,9 @@ export interface SelfProfile {
   name: string;
   initials: string;
   avatarId: string;
+  moodEmoji?: string;
+  moodText?: string;
+  moodExpiresAt?: string;
 }
 
 export interface AppUpdateInfo {

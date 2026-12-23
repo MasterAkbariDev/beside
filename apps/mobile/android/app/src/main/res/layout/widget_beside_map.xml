@@ -1,19 +1,18 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- 1. Beside Live Map Widget (4x3) -->
+<!-- 2. Live Map Widget — Midnight Twilight Rose map + floating translucent dock -->
 <FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
     android:id="@+id/map_widget_root"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
     android:background="@drawable/bg_widget_beside">
 
-    <!-- Stitched 3x3 OSM tile bitmap cropped accurately & rounded-clipped in code -->
+    <!-- Stitched 3x3 OSM tiles remapped to Midnight Twilight Rose palette -->
     <ImageView
         android:id="@+id/map_widget_image"
         android:layout_width="match_parent"
         android:layout_height="match_parent"
         android:scaleType="centerCrop" />
 
-    <!-- Fallback message shown only when no GPS / tile exists yet -->
     <TextView
         android:id="@+id/map_widget_empty"
         android:layout_width="wrap_content"
@@ -26,10 +25,10 @@
         android:textStyle="bold"
         android:visibility="gone" />
 
-    <!-- Subtle top scrim -->
+    <!-- Floating top pills -->
     <FrameLayout
         android:layout_width="match_parent"
-        android:layout_height="52dp"
+        android:layout_height="48dp"
         android:layout_gravity="top"
         android:background="@drawable/bg_widget_scrim_top">
 
@@ -72,23 +71,25 @@
         </LinearLayout>
     </FrameLayout>
 
-    <!-- Smooth bottom scrim with avatar, name, place, distance & battery -->
+    <!-- Floating translucent bottom dock -->
     <FrameLayout
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:layout_gravity="bottom"
-        android:background="@drawable/bg_widget_scrim_bottom"
-        android:paddingHorizontal="12dp"
-        android:paddingTop="24dp"
-        android:paddingBottom="11dp">
+        android:padding="10dp">
 
         <LinearLayout
+            android:id="@+id/map_widget_dock"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
+            android:background="@drawable/bg_widget_map_dock"
             android:gravity="center_vertical"
-            android:orientation="horizontal">
+            android:orientation="horizontal"
+            android:paddingHorizontal="11dp"
+            android:paddingVertical="9dp">
 
             <FrameLayout
+                android:id="@+id/map_widget_avatar_wrap"
                 android:layout_width="34dp"
                 android:layout_height="34dp">
 
@@ -100,7 +101,7 @@
                     android:gravity="center"
                     android:text="B"
                     android:textColor="#FFFDECF0"
-                    android:textSize="14sp"
+                    android:textSize="13.5sp"
                     android:textStyle="bold" />
 
                 <ImageView
@@ -114,7 +115,7 @@
             <LinearLayout
                 android:layout_width="0dp"
                 android:layout_height="wrap_content"
-                android:layout_marginStart="10dp"
+                android:layout_marginStart="9dp"
                 android:layout_weight="1"
                 android:orientation="vertical">
 
@@ -126,7 +127,7 @@
                     android:maxLines="1"
                     android:text="Partner"
                     android:textColor="#FFF6F2F4"
-                    android:textSize="14sp"
+                    android:textSize="13.5sp"
                     android:textStyle="bold" />
 
                 <TextView
@@ -136,8 +137,8 @@
                     android:ellipsize="end"
                     android:maxLines="1"
                     android:text="Open Beside to view map"
-                    android:textColor="#FFD1C7DA"
-                    android:textSize="11sp" />
+                    android:textColor="#FFC9BFD4"
+                    android:textSize="10.5sp" />
             </LinearLayout>
 
             <LinearLayout
@@ -151,18 +152,22 @@
                     android:id="@+id/map_widget_dist"
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
+                    android:background="@drawable/bg_widget_author_rose"
+                    android:paddingHorizontal="8dp"
+                    android:paddingVertical="2dp"
                     android:text=""
-                    android:textColor="#FFF08A9D"
-                    android:textSize="12.5sp"
+                    android:textColor="#FFF9CBD5"
+                    android:textSize="11sp"
                     android:textStyle="bold" />
 
                 <TextView
                     android:id="@+id/map_widget_bat"
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
+                    android:layout_marginTop="2dp"
                     android:text=""
                     android:textColor="#FF72D6B0"
-                    android:textSize="10.5sp"
+                    android:textSize="10sp"
                     android:textStyle="bold" />
             </LinearLayout>
         </LinearLayout>

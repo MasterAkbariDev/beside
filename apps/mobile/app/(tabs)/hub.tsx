@@ -46,6 +46,7 @@ export default function HubTabScreen() {
   const togetherState = useAppStore((s) => s.togetherState);
   const togetherDistanceMeters = useAppStore((s) => s.togetherDistanceMeters);
   const stickyNote = useAppStore((s) => s.stickyNote);
+  const authUserId = useAppStore((s) => s.authUserId);
   const countdowns = useAppStore((s) => s.countdowns);
   const checklist = useAppStore((s) => s.checklist);
   const privacyMode = useAppStore((s) => s.privacyMode);
@@ -300,8 +301,18 @@ export default function HubTabScreen() {
                 {stickyNote?.text?.trim() || (isFa ? 'نوشتن یا نقاشی' : 'Write or draw')}
               </Text>
             )}
-            <Text style={{ color: noteColor.accent, fontSize: 11.5, fontWeight: '800' }}>
-              {isFa ? 'یادداشت' : 'Note'}
+            <Text style={{ color: noteColor.accent, fontSize: 11, fontWeight: '800' }}>
+              {stickyNote?.updatedBy && authUserId
+                ? stickyNote.updatedBy === authUserId
+                  ? isFa
+                    ? 'یادداشت شما'
+                    : 'You wrote'
+                  : isFa
+                    ? `از ${partner.name}`
+                    : `From ${partner.name}`
+                : isFa
+                  ? 'یادداشت'
+                  : 'Note'}
             </Text>
           </SnappyPressable>
 

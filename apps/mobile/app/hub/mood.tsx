@@ -60,6 +60,11 @@ export default function MoodScreen() {
       text: note.trim() || fallback,
       ttlHours,
     });
+    useAppStore.getState().updateSelfProfile({
+      moodEmoji: em,
+      moodText: note.trim() || fallback,
+      moodExpiresAt: new Date(Date.now() + ttlHours * 3_600_000).toISOString(),
+    });
     setStatus(isFa ? `حال شما برای ${ttlHours} ساعت به اشتراک گذاشته شد.` : `Mood shared for ${ttlHours}h & synced to Mood Widget.`);
   };
 

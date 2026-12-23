@@ -1,6 +1,8 @@
 import React, { useEffect, useState } from 'react';
 import {
+  Keyboard,
   KeyboardAvoidingView,
+  Platform,
   Pressable,
   ScrollView,
   StyleSheet,
@@ -10,24 +12,50 @@ import {
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useRouter } from 'expo-router';
-import { ArrowLeft, Check, Palette, PenTool, Sparkles, Type } from 'lucide-react-native';
+import {
+  ArrowLeft,
+  Brush,
+  Check,
+  Eraser,
+  Highlighter,
+  Maximize2,
+  Minimize2,
+  Palette,
+  PenTool,
+  Redo2,
+  Sparkles,
+  Trash2,
+  Undo2,
+} from 'lucide-react-native';
 import { useTheme } from '../../src/theme/ThemeProvider';
 import { useAppStore } from '../../src/stores/useAppStore';
-import { SurfaceCard } from '../../src/components/SurfaceCard';
 import { SnappyPressable } from '../../src/components/SnappyPressable';
 import { fontForLang } from '../../src/i18n/translations';
-import { DrawingCanvas, DrawingPreview } from '../../src/features/hub/DrawingCanvas';
 import {
   getNoteColor,
   getNoteFont,
   NOTE_COLORS,
   NOTE_FONTS,
 } from '../../src/features/hub/noteStyles';
+import { DrawingCanvas } from '../../src/features/hub/DrawingCanvas';
+import {
+  BRUSH_SIZES,
+  createStampStroke,
+  DRAWING_COLORS,
+  DrawingTool,
+  MAX_STROKES,
+  parseDrawingJson,
+  serializeDrawing,
+  STAMP_PRESETS,
+  StampPreset,
+} from '../../src/features/hub/drawingUtils';
 import {
   apiPutStickyNote,
   NoteFontStyle,
   NoteThemeColor,
 } from '../../src/services/apiClient';
+
+type StudioTab = 'brush' | 'stamps' | 'style';
 
 export default function FancyNoteScreen() {
   const { theme } = useTheme();
@@ -38,6 +66,9 @@ export default function FancyNoteScreen() {
   const isFa = language === 'fa';
   const serverBaseUrl = useAppStore((s) => s.serverBaseUrl);
   const accessToken = useAppStore((s) => s.authAccessToken);
+  const authUserId = useAppStore((s) => s.authUserId);
+  const selfProfile = useAppStore((s) => s.selfProfile);
+  const partner = useAppStore((s) => s.partner);
   const stickyNote = useAppStore((s) => s.stickyNote);
   const setCoupleHubData = useAppStore((s) => s.setCoupleHubData);
 
@@ -45,9 +76,19 @@ export default function FancyNoteScreen() {
   const [fontStyle, setFontStyle] = useState<NoteFontStyle>(stickyNote?.fontStyle ?? 'love');
   const [themeColor, setThemeColor] = useState<NoteThemeColor>(stickyNote?.themeColor ?? 'rose');
   const [drawingJson, setDrawingJson] = useState<string>(stickyNote?.drawingJson ?? '');
-  const [mode, setMode] = useState<'write' | 'draw'>('write');
-  const [isDrawing, setIsDrawing] = useState(false);
+
+  // Creative studio tool state
+  const [tool, setTool] = useState<DrawingTool>('pen');
+  const [brushColor, setBrushColor] = useState<string>(DRAWING_COLORS[0]);
+  const [brushSize, setBrushSize] = useState<number>(BRUSH_SIZES[1]);
+  const [studioTab, setStudioTab] = useState<StudioTab>('brush');
+  const [expanded, setExpanded] = useState(false);
+  const [undoStack, setUndoStack] = useState<string[]>([]);
+  const [redoStack, setRedoStack] = useState<string[]>([]);
+  const [stampCount, setStampCount] = useState(0);
+  const [saving, setSaving] = useState(false);
   const [savedMsg, setSavedMsg] = useState<string | null>(null);
+  const [keyboardVisible, setKeyboardVisible] = useState(false);
 
   useEffect(() => {
     if (stickyNote) {
@@ -58,267 +99,516 @@ export default function FancyNoteScreen() {
     }
   }, [stickyNote?.updatedAt]);
 
+  useEffect(() => {
+    const showEvt = Platform.OS === 'ios' ? 'keyboardWillShow' : 'keyboardDidShow';
+    const hideEvt = Platform.OS === 'ios' ? 'keyboardWillHide' : 'keyboardDidHide';
+    const s1 = Keyboard.addListener(showEvt, () => setKeyboardVisible(true));
+    const s2 = Keyboard.addListener(hideEvt, () => setKeyboardVisible(false));
+    return () => {
+      s1.remove();
+      s2.remove();
+    };
+  }, []);
+
   const activeFont = getNoteFont(fontStyle);
   const activeColor = getNoteColor(themeColor);
+  const strokesCount = parseDrawingJson(drawingJson).length;
+
+  const isFromSelf = !stickyNote?.updatedBy || !authUserId || stickyNote.updatedBy === authUserId;
+  const authorLabel = isFromSelf
+    ? isFa
+      ? 'یادداشت شما'
+      : 'YOU WROTE'
+    : isFa
+      ? `از ${partner.name}`
+      : `♥ FROM ${partner.name.toUpperCase().slice(0, 12)}`;
+  const authorInitial = isFromSelf
+    ? selfProfile.initials || (selfProfile.name || 'Y').slice(0, 1).toUpperCase()
+    : partner.initials || (partner.name || 'P').slice(0, 1).toUpperCase();
+
+  const handleCommitStroke = (prevJson: string, _nextJson: string) => {
+    setUndoStack((prev) => [...prev.slice(-29), prevJson]);
+    setRedoStack([]);
+  };
+
+  const handleUndo = () => {
+    if (undoStack.length === 0) return;
+    const previous = undoStack[undoStack.length - 1];
+    setRedoStack((r) => [...r, drawingJson]);
+    setUndoStack((u) => u.slice(0, -1));
+    setDrawingJson(previous);
+  };
+
+  const handleRedo = () => {
+    if (redoStack.length === 0) return;
+    const next = redoStack[redoStack.length - 1];
+    setUndoStack((u) => [...u, drawingJson]);
+    setRedoStack((r) => r.slice(0, -1));
+    setDrawingJson(next);
+  };
+
+  const handleClear = () => {
+    if (!drawingJson) return;
+    setUndoStack((u) => [...u.slice(-29), drawingJson]);
+    setRedoStack([]);
+    setDrawingJson('');
+  };
+
+  const handleAddStamp = (id: StampPreset['id']) => {
+    const current = parseDrawingJson(drawingJson);
+    if (current.length >= MAX_STROKES) return;
+    const stamp = createStampStroke(id, brushColor, 3.8, stampCount);
+    if (!stamp) return;
+    setStampCount((n) => n + 1);
+    setUndoStack((u) => [...u.slice(-29), drawingJson]);
+    setRedoStack([]);
+    setDrawingJson(serializeDrawing([...current, stamp]));
+  };
 
   const onSave = async () => {
-    if (!accessToken || !serverBaseUrl) return;
-    const saved = await apiPutStickyNote(
-      serverBaseUrl,
-      accessToken,
-      text.trim(),
-      fontStyle,
-      themeColor,
-      drawingJson,
-    );
-    if (saved) {
-      setCoupleHubData({ stickyNote: saved });
-      setSavedMsg(isFa ? 'یادداشت ذخیره و روی ویجت به‌روز شد!' : 'Saved & updated on your home widget!');
-      setTimeout(() => setSavedMsg(null), 2600);
+    if (saving || !accessToken || !serverBaseUrl) return;
+    setSaving(true);
+    try {
+      const saved = await apiPutStickyNote(
+        serverBaseUrl,
+        accessToken,
+        text.trim(),
+        fontStyle,
+        themeColor,
+        drawingJson,
+      );
+      if (saved) {
+        setCoupleHubData({ stickyNote: saved });
+        setSavedMsg(isFa ? 'ذخیره و روی ویجت ارسال شد!' : 'Saved & updated on widget!');
+        setTimeout(() => setSavedMsg(null), 2400);
+      } else {
+        setSavedMsg(isFa ? 'خطا در ذخیره یادداشت' : 'Could not save note');
+        setTimeout(() => setSavedMsg(null), 2400);
+      }
+    } catch {
+      setSavedMsg(isFa ? 'خطای شبکه' : 'Network error');
+      setTimeout(() => setSavedMsg(null), 2400);
+    } finally {
+      setSaving(false);
     }
   };
 
   return (
     <KeyboardAvoidingView
-      behavior="padding"
+      behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
       style={[
         styles.container,
-        { backgroundColor: theme.colors.background, paddingTop: insets.top + 8 },
+        {
+          backgroundColor: theme.colors.background,
+          paddingTop: insets.top + 6,
+          paddingBottom: Math.max(insets.bottom, 10),
+        },
       ]}
     >
+      {/* Slim Top Header */}
       <View style={[styles.header, isFa && { flexDirection: 'row-reverse' }]}>
         <SnappyPressable
           onPress={() => router.back()}
-          style={[styles.backBtn, { backgroundColor: theme.colors.surface, borderColor: theme.colors.border }]}
+          style={[styles.iconBtn, { backgroundColor: theme.colors.surface, borderColor: theme.colors.border }]}
+          accessibilityLabel={isFa ? 'بازگشت' : 'Back'}
         >
           <ArrowLeft size={18} color={theme.colors.primaryText} />
         </SnappyPressable>
+
         <View style={{ flex: 1 }}>
-          <Text style={[styles.title, { color: theme.colors.primaryText, fontFamily: fontForLang(language, 'bold'), textAlign: isFa ? 'right' : 'left' }]}>
-            {isFa ? 'یادداشت فانتزی' : 'Fancy Sticky Note'}
-          </Text>
-          <Text style={{ color: theme.colors.secondaryText, fontSize: 12, textAlign: isFa ? 'right' : 'left' }}>
-            {isFa
-              ? 'فونت و رنگ دلخواه را انتخاب کنید تا روی ویجت نمایش داده شود.'
-              : 'Pick a font & color — syncs live to your partner & home widget.'}
+          <Text
+            style={[
+              styles.title,
+              {
+                color: theme.colors.primaryText,
+                fontFamily: fontForLang(language, 'bold'),
+                textAlign: isFa ? 'right' : 'left',
+              },
+            ]}
+          >
+            {isFa ? 'استودیو یادداشت' : 'Love Note'}
           </Text>
         </View>
+
+        <SnappyPressable
+          onPress={() => setExpanded((e) => !e)}
+          style={[styles.iconBtn, { backgroundColor: theme.colors.surface, borderColor: theme.colors.border }]}
+          accessibilityLabel={expanded ? 'Exit fullscreen' : 'Expand canvas'}
+        >
+          {expanded ? (
+            <Minimize2 size={17} color={theme.colors.primaryAccent} />
+          ) : (
+            <Maximize2 size={17} color={theme.colors.primaryText} />
+          )}
+        </SnappyPressable>
+
+        <SnappyPressable
+          onPress={onSave}
+          style={[
+            styles.savePill,
+            { backgroundColor: theme.colors.primaryAccent, opacity: saving ? 0.7 : 1 },
+          ]}
+        >
+          <Check size={15} color="#13111C" />
+          <Text style={{ color: '#13111C', fontWeight: '800', fontSize: 13 }}>
+            {saving ? '…' : isFa ? 'ذخیره' : 'Save'}
+          </Text>
+        </SnappyPressable>
       </View>
 
-      <ScrollView
-        scrollEnabled={!isDrawing}
-        contentContainerStyle={styles.content}
-        showsVerticalScrollIndicator={false}
+      {/* ONE Unified Spacious Keepsake Card — Draw on top + Write underneath */}
+      <View
+        style={[
+          styles.studioCard,
+          {
+            backgroundColor: activeColor.bg,
+            borderColor: activeColor.border,
+          },
+        ]}
       >
-        {/* Write | Draw Mode Switcher */}
+        {/* Author identity bar matching the Android Love Note Widget */}
+        <View style={[styles.authorRow, isFa && { flexDirection: 'row-reverse' }]}>
+          <View
+            style={[
+              styles.authorAvatar,
+              {
+                backgroundColor: isFromSelf
+                  ? 'rgba(141,186,232,0.28)'
+                  : 'rgba(240,138,157,0.28)',
+              },
+            ]}
+          >
+            <Text style={{ color: isFromSelf ? '#DCEEFF' : '#FDECF0', fontSize: 11, fontWeight: '800' }}>
+              {authorInitial}
+            </Text>
+          </View>
+          <View
+            style={[
+              styles.authorPill,
+              {
+                backgroundColor: isFromSelf
+                  ? 'rgba(141,186,232,0.22)'
+                  : 'rgba(240,138,157,0.22)',
+              },
+            ]}
+          >
+            <Text style={{ color: isFromSelf ? '#B8D9FA' : activeColor.accent, fontSize: 10, fontWeight: '800', letterSpacing: 0.7 }}>
+              {authorLabel}
+            </Text>
+          </View>
+          <View style={{ flex: 1 }} />
+          <Text style={{ color: activeColor.accent + 'CC', fontSize: 10.5, fontWeight: '600' }}>
+            {savedMsg ?? `${strokesCount}/${MAX_STROKES} · ${text.length}/280`}
+          </Text>
+        </View>
+
+        {/* Large interactive drawing canvas */}
+        <DrawingCanvas
+          value={drawingJson}
+          onChange={setDrawingJson}
+          onCommit={handleCommitStroke}
+          tool={tool}
+          color={brushColor}
+          brushSize={brushSize}
+          dotColor={themeColor === 'cream' ? 'rgba(47,36,26,0.12)' : 'rgba(255,255,255,0.08)'}
+          mutedColor={activeColor.accent + '88'}
+          placeholder={isFa ? 'اینجا آزادانه نقاشی بکش…' : 'Sketch freely here…'}
+          showDots
+          style={styles.canvasArea}
+        />
+
+        {/* Subtle paper divider */}
+        <View style={[styles.cardDivider, { backgroundColor: activeColor.accent + '28' }]} />
+
+        {/* Inline styled caption input directly beneath the drawing */}
+        <TextInput
+          value={text}
+          onChangeText={setText}
+          multiline
+          maxLength={280}
+          placeholder={
+            isFa
+              ? 'یه پیام کوتاه زیر نقاشیت بنویس…'
+              : 'Write a note under your drawing…'
+          }
+          placeholderTextColor={activeColor.accent + '88'}
+          style={[
+            styles.captionInput,
+            {
+              color: activeColor.text,
+              fontFamily: activeFont.fontFamily,
+              fontStyle: activeFont.fontStyle,
+              letterSpacing: activeFont.letterSpacing,
+              textAlign: isFa ? 'right' : 'left',
+              maxHeight: expanded ? 72 : 112,
+            },
+          ]}
+        />
+      </View>
+
+      {/* Compact Creative Studio Dock — hidden while expanded or typing so canvas stays huge */}
+      {!expanded && !keyboardVisible ? (
         <View
           style={[
-            styles.modeBar,
+            styles.dock,
             { backgroundColor: theme.colors.surface, borderColor: theme.colors.border },
           ]}
         >
-          <Pressable
-            onPress={() => setMode('write')}
-            style={[
-              styles.modeBtn,
-              mode === 'write' && { backgroundColor: theme.colors.accentSubtle },
-            ]}
-          >
-            <Type size={15} color={mode === 'write' ? theme.colors.primaryAccent : theme.colors.secondaryText} />
-            <Text style={{ color: mode === 'write' ? theme.colors.primaryAccent : theme.colors.secondaryText, fontWeight: '700', fontSize: 13 }}>
-              {isFa ? 'نوشتن' : 'Write'}
-            </Text>
-          </Pressable>
-          <Pressable
-            onPress={() => setMode('draw')}
-            style={[
-              styles.modeBtn,
-              mode === 'draw' && { backgroundColor: theme.colors.accentSubtle },
-            ]}
-          >
-            <PenTool size={15} color={mode === 'draw' ? theme.colors.primaryAccent : theme.colors.secondaryText} />
-            <Text style={{ color: mode === 'draw' ? theme.colors.primaryAccent : theme.colors.secondaryText, fontWeight: '700', fontSize: 13 }}>
-              {isFa ? 'نقاشی' : 'Draw'}
-            </Text>
-          </Pressable>
-        </View>
-
-        {/* Live Styled Card Preview (matches the Android Note Widget) */}
-        <View
-          style={[
-            styles.previewCard,
-            {
-              backgroundColor: activeColor.bg,
-              borderColor: activeColor.border,
-            },
-          ]}
-        >
-          <View style={styles.previewHead}>
-            <Sparkles size={14} color={activeColor.accent} />
-            <Text style={{ color: activeColor.accent, fontSize: 11, fontWeight: '800', letterSpacing: 1 }}>
-              {isFa ? 'پیش‌نمایش ویجت' : 'WIDGET PREVIEW'}
-            </Text>
-          </View>
-          {mode === 'write' ? (
-            <>
-              <TextInput
-                value={text}
-                onChangeText={setText}
-                multiline
-                maxLength={280}
-                placeholder={
-                  isFa
-                    ? 'یه یادداشت شیرین برای همسفرت بنویس…'
-                    : 'Write something sweet for your partner…'
-                }
-                placeholderTextColor={activeColor.accent + '99'}
-                style={{
-                  color: activeColor.text,
-                  fontSize: 22,
-                  lineHeight: 31,
-                  minHeight: 88,
-                  textAlignVertical: 'top',
-                  fontFamily: activeFont.fontFamily,
-                  fontStyle: activeFont.fontStyle,
-                  letterSpacing: activeFont.letterSpacing,
-                  textAlign: isFa ? 'right' : 'left',
-                  marginTop: 8,
-                }}
-              />
-              {drawingJson ? (
-                <DrawingPreview drawingJson={drawingJson} height={74} style={{ marginTop: 6 }} />
-              ) : null}
-              <Text style={{ color: activeColor.accent, fontSize: 11, textAlign: 'right' }}>
-                {text.length} / 280
-              </Text>
-            </>
-          ) : (
-            <View style={{ marginTop: 10 }}>
-              <DrawingCanvas
-                value={drawingJson}
-                onChange={setDrawingJson}
-                backgroundColor={activeColor.bg}
-                borderColor={activeColor.border}
-                accentColor={activeColor.accent}
-                textColor={activeColor.text}
-                mutedColor={activeColor.accent + 'AA'}
-                isFa={isFa}
-                onDrawingActiveChange={setIsDrawing}
-              />
-            </View>
-          )}
-        </View>
-
-        {/* Font Picker */}
-        <SurfaceCard>
-          <View style={[styles.sectionHead, isFa && { flexDirection: 'row-reverse' }]}>
-            <Type size={16} color={theme.colors.primaryAccent} />
-            <Text style={[styles.sectionTitle, { color: theme.colors.primaryText, fontFamily: fontForLang(language, 'bold') }]}>
-              {isFa ? 'سبک فونت' : 'Font Style'}
-            </Text>
-          </View>
-          <View style={styles.fontGrid}>
-            {NOTE_FONTS.map((f) => {
-              const active = fontStyle === f.id;
-              return (
-                <SnappyPressable
-                  key={f.id}
-                  onPress={() => setFontStyle(f.id)}
-                  style={[
-                    styles.fontCard,
-                    {
-                      backgroundColor: active ? theme.colors.accentSubtle : theme.colors.elevatedSurface,
-                      borderColor: active ? theme.colors.primaryAccent : theme.colors.border,
-                    },
-                  ]}
-                >
-                  <Text
-                    style={{
-                      color: theme.colors.primaryText,
-                      fontSize: 20,
-                      fontFamily: f.fontFamily,
-                      fontStyle: f.fontStyle,
-                      letterSpacing: f.letterSpacing,
-                    }}
-                  >
-                    {isFa ? 'عزیزم' : 'Beside'}
-                  </Text>
-                  <Text style={{ color: active ? theme.colors.primaryAccent : theme.colors.secondaryText, fontSize: 12, fontWeight: '700' }}>
-                    {isFa ? f.labelFa : f.labelEn}
-                  </Text>
-                  <Text style={{ color: theme.colors.muted, fontSize: 10.5 }}>
-                    {isFa ? f.hintFa : f.hintEn}
-                  </Text>
-                </SnappyPressable>
-              );
-            })}
-          </View>
-        </SurfaceCard>
-
-        {/* Color Theme Picker */}
-        <SurfaceCard>
-          <View style={[styles.sectionHead, isFa && { flexDirection: 'row-reverse' }]}>
-            <Palette size={16} color={theme.colors.champagne} />
-            <Text style={[styles.sectionTitle, { color: theme.colors.primaryText, fontFamily: fontForLang(language, 'bold') }]}>
-              {isFa ? 'رنگ کارت و ویجت' : 'Card & Widget Color'}
-            </Text>
-          </View>
-          <View style={styles.colorRow}>
-            {NOTE_COLORS.map((c) => {
-              const active = themeColor === c.id;
+          {/* Dock Switcher Pills */}
+          <View style={styles.dockTabs}>
+            {(
+              [
+                { id: 'brush', icon: Brush, en: 'Brush', fa: 'قلم' },
+                { id: 'stamps', icon: Sparkles, en: 'Stamps', fa: 'استیکر' },
+                { id: 'style', icon: Palette, en: 'Style', fa: 'طرح' },
+              ] as const
+            ).map((tab) => {
+              const Icon = tab.icon;
+              const active = studioTab === tab.id;
               return (
                 <Pressable
-                  key={c.id}
-                  onPress={() => setThemeColor(c.id)}
+                  key={tab.id}
+                  onPress={() => setStudioTab(tab.id)}
                   style={[
-                    styles.colorSwatch,
+                    styles.dockTab,
                     {
-                      backgroundColor: c.bg,
-                      borderColor: active ? c.border : theme.colors.border,
-                      borderWidth: active ? 2.5 : 1,
+                      backgroundColor: active
+                        ? theme.colors.accentSubtle
+                        : 'transparent',
                     },
                   ]}
                 >
-                  <View style={[styles.dot, { backgroundColor: c.accent }]} />
-                  <Text style={{ color: c.text, fontSize: 11.5, fontWeight: '700' }}>
-                    {isFa ? c.labelFa : c.labelEn}
+                  <Icon
+                    size={13.5}
+                    color={active ? theme.colors.primaryAccent : theme.colors.secondaryText}
+                  />
+                  <Text
+                    style={{
+                      color: active ? theme.colors.primaryAccent : theme.colors.secondaryText,
+                      fontSize: 12,
+                      fontWeight: '700',
+                    }}
+                  >
+                    {isFa ? tab.fa : tab.en}
                   </Text>
                 </Pressable>
               );
             })}
           </View>
-        </SurfaceCard>
 
-        {savedMsg ? (
-          <Text style={{ color: theme.colors.success, fontSize: 13, textAlign: 'center', fontWeight: '700' }}>
-            {savedMsg}
-          </Text>
-        ) : null}
+          {studioTab === 'brush' ? (
+            <View style={{ gap: 10 }}>
+              {/* Tools Row */}
+              <View style={styles.toolRow}>
+                {(
+                  [
+                    { id: 'pen', icon: PenTool, label: isFa ? 'قلم' : 'Pen' },
+                    { id: 'marker', icon: Highlighter, label: isFa ? 'ماژیک' : 'Marker' },
+                    { id: 'eraser', icon: Eraser, label: isFa ? 'پاک‌کن' : 'Erase' },
+                  ] as const
+                ).map((item) => {
+                  const Icon = item.icon;
+                  const active = tool === item.id;
+                  return (
+                    <Pressable
+                      key={item.id}
+                      onPress={() => setTool(item.id)}
+                      style={[
+                        styles.toolPill,
+                        {
+                          backgroundColor: active
+                            ? theme.colors.primaryAccent
+                            : theme.colors.elevatedSurface,
+                        },
+                      ]}
+                    >
+                      <Icon size={14} color={active ? '#13111C' : theme.colors.primaryText} />
+                      <Text
+                        style={{
+                          color: active ? '#13111C' : theme.colors.primaryText,
+                          fontSize: 11.5,
+                          fontWeight: '700',
+                        }}
+                      >
+                        {item.label}
+                      </Text>
+                    </Pressable>
+                  );
+                })}
+                <View style={{ flex: 1 }} />
+                <Pressable
+                  onPress={handleUndo}
+                  disabled={undoStack.length === 0}
+                  style={[styles.miniTool, { backgroundColor: theme.colors.elevatedSurface, opacity: undoStack.length === 0 ? 0.35 : 1 }]}
+                  accessibilityLabel="Undo"
+                >
+                  <Undo2 size={14} color={theme.colors.primaryText} />
+                </Pressable>
+                <Pressable
+                  onPress={handleRedo}
+                  disabled={redoStack.length === 0}
+                  style={[styles.miniTool, { backgroundColor: theme.colors.elevatedSurface, opacity: redoStack.length === 0 ? 0.35 : 1 }]}
+                  accessibilityLabel="Redo"
+                >
+                  <Redo2 size={14} color={theme.colors.primaryText} />
+                </Pressable>
+                <Pressable
+                  onPress={handleClear}
+                  disabled={!drawingJson}
+                  style={[styles.miniTool, { backgroundColor: theme.colors.elevatedSurface, opacity: !drawingJson ? 0.35 : 1 }]}
+                  accessibilityLabel="Clear drawing"
+                >
+                  <Trash2 size={14} color={theme.colors.danger} />
+                </Pressable>
+              </View>
 
-        <SnappyPressable
-          onPress={onSave}
-          style={[styles.saveBtn, { backgroundColor: theme.colors.primaryAccent }]}
-        >
-          <Check size={17} color="#13111C" />
-          <Text style={{ color: '#13111C', fontSize: 15, fontWeight: '800' }}>
-            {isFa ? 'ذخیره و ارسال به ویجت' : 'Save & Update Widget'}
-          </Text>
-        </SnappyPressable>
-      </ScrollView>
+              {/* Colors + Brush Sizes */}
+              <View style={styles.colorBrushRow}>
+                <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.colorsList}>
+                  {DRAWING_COLORS.map((c) => {
+                    const active = brushColor === c && tool !== 'eraser';
+                    return (
+                      <Pressable
+                        key={c}
+                        onPress={() => {
+                          setBrushColor(c);
+                          if (tool === 'eraser') setTool('pen');
+                        }}
+                        style={[
+                          styles.colorDot,
+                          {
+                            backgroundColor: c,
+                            borderColor: active ? theme.colors.primaryText : 'rgba(255,255,255,0.2)',
+                            borderWidth: active ? 2.5 : 1,
+                            transform: [{ scale: active ? 1.15 : 1 }],
+                          },
+                        ]}
+                      />
+                    );
+                  })}
+                </ScrollView>
+
+                <View style={styles.sizesRow}>
+                  {BRUSH_SIZES.map((sz) => {
+                    const active = brushSize === sz;
+                    return (
+                      <Pressable
+                        key={sz}
+                        onPress={() => {
+                          setBrushSize(sz);
+                          if (tool === 'eraser') setTool('pen');
+                        }}
+                        style={[
+                          styles.sizeBtn,
+                          {
+                            backgroundColor: active
+                              ? theme.colors.accentSubtle
+                              : theme.colors.elevatedSurface,
+                          },
+                        ]}
+                      >
+                        <View
+                          style={{
+                            width: Math.min(14, sz + 3),
+                            height: Math.min(14, sz + 3),
+                            borderRadius: 99,
+                            backgroundColor: active ? theme.colors.primaryAccent : theme.colors.primaryText,
+                          }}
+                        />
+                      </Pressable>
+                    );
+                  })}
+                </View>
+              </View>
+            </View>
+          ) : studioTab === 'stamps' ? (
+            <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 8, paddingVertical: 4 }}>
+              {STAMP_PRESETS.map((st) => (
+                <SnappyPressable
+                  key={st.id}
+                  onPress={() => handleAddStamp(st.id)}
+                  style={[styles.stampPill, { backgroundColor: theme.colors.elevatedSurface }]}
+                >
+                  <Text style={{ color: brushColor, fontSize: 18 }}>{st.icon}</Text>
+                  <Text style={{ color: theme.colors.primaryText, fontSize: 11.5, fontWeight: '700' }}>
+                    {isFa ? st.labelFa : st.labelEn}
+                  </Text>
+                </SnappyPressable>
+              ))}
+            </ScrollView>
+          ) : (
+            <View style={{ gap: 10 }}>
+              <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 7 }}>
+                {NOTE_FONTS.map((f) => {
+                  const active = fontStyle === f.id;
+                  return (
+                    <Pressable
+                      key={f.id}
+                      onPress={() => setFontStyle(f.id)}
+                      style={[
+                        styles.fontChip,
+                        {
+                          backgroundColor: active
+                            ? theme.colors.accentSubtle
+                            : theme.colors.elevatedSurface,
+                        },
+                      ]}
+                    >
+                      <Text
+                        style={{
+                          color: active ? theme.colors.primaryAccent : theme.colors.primaryText,
+                          fontSize: 13.5,
+                          fontFamily: f.fontFamily,
+                          fontStyle: f.fontStyle,
+                        }}
+                      >
+                        {isFa ? f.labelFa : f.labelEn}
+                      </Text>
+                    </Pressable>
+                  );
+                })}
+              </ScrollView>
+              <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 8 }}>
+                {NOTE_COLORS.map((c) => {
+                  const active = themeColor === c.id;
+                  return (
+                    <Pressable
+                      key={c.id}
+                      onPress={() => setThemeColor(c.id)}
+                      style={[
+                        styles.themeChip,
+                        {
+                          backgroundColor: c.bg,
+                          borderColor: active ? c.accent : 'transparent',
+                          borderWidth: 2,
+                        },
+                      ]}
+                    >
+                      <View style={{ width: 9, height: 9, borderRadius: 5, backgroundColor: c.accent }} />
+                      <Text style={{ color: c.text, fontSize: 11.5, fontWeight: '700' }}>
+                        {isFa ? c.labelFa : c.labelEn}
+                      </Text>
+                    </Pressable>
+                  );
+                })}
+              </ScrollView>
+            </View>
+          )}
+        </View>
+      ) : null}
     </KeyboardAvoidingView>
   );
 }
 
 const styles = StyleSheet.create({
-  container: { flex: 1 },
+  container: { flex: 1, paddingHorizontal: 14, gap: 10 },
   header: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 12,
-    paddingHorizontal: 16,
-    paddingBottom: 12,
+    gap: 8,
+    paddingBottom: 2,
   },
-  backBtn: {
+  iconBtn: {
     width: 38,
     height: 38,
     borderRadius: 13,
@@ -326,57 +616,146 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
   },
-  title: { fontSize: 21, lineHeight: 27 },
-  modeBar: {
+  title: { fontSize: 19, lineHeight: 24, paddingHorizontal: 4 },
+  savePill: {
     flexDirection: 'row',
-    borderRadius: 14,
+    alignItems: 'center',
+    gap: 5,
+    paddingHorizontal: 14,
+    height: 38,
+    borderRadius: 13,
+  },
+  studioCard: {
+    flex: 1,
+    borderRadius: 26,
+    borderWidth: 1.5,
+    overflow: 'hidden',
+    paddingTop: 12,
+    paddingBottom: 10,
+  },
+  authorRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 7,
+    paddingHorizontal: 14,
+    paddingBottom: 6,
+  },
+  authorAvatar: {
+    width: 24,
+    height: 24,
+    borderRadius: 12,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  authorPill: {
+    paddingHorizontal: 9,
+    paddingVertical: 3,
+    borderRadius: 999,
+  },
+  canvasArea: {
+    flex: 1,
+    minHeight: 190,
+  },
+  cardDivider: {
+    height: 1,
+    marginHorizontal: 16,
+    marginTop: 4,
+    marginBottom: 4,
+  },
+  captionInput: {
+    fontSize: 20,
+    lineHeight: 27,
+    paddingHorizontal: 16,
+    paddingVertical: 8,
+    minHeight: 54,
+    textAlignVertical: 'center',
+  },
+  dock: {
+    borderRadius: 22,
     borderWidth: 1,
-    padding: 4,
+    padding: 12,
+    gap: 10,
+  },
+  dockTabs: {
+    flexDirection: 'row',
     gap: 6,
   },
-  modeBtn: {
+  dockTab: {
     flex: 1,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
-    gap: 7,
-    paddingVertical: 9,
-    borderRadius: 10,
+    gap: 6,
+    paddingVertical: 8,
+    borderRadius: 12,
   },
-  content: { padding: 16, gap: 14, paddingBottom: 48 },
-  previewCard: {
-    borderRadius: 24,
-    borderWidth: 2,
-    padding: 20,
-    minHeight: 190,
+  toolRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
   },
-  previewHead: { flexDirection: 'row', alignItems: 'center', gap: 6 },
-  sectionHead: { flexDirection: 'row', alignItems: 'center', gap: 8, marginBottom: 10 },
-  sectionTitle: { fontSize: 15 },
-  fontGrid: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
-  fontCard: {
-    width: '48.4%',
-    borderRadius: 16,
-    borderWidth: 1.5,
-    padding: 13,
-    gap: 3,
+  toolPill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    paddingHorizontal: 10,
+    height: 32,
+    borderRadius: 11,
   },
-  colorRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
-  colorSwatch: {
+  miniTool: {
+    width: 32,
+    height: 32,
+    borderRadius: 11,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  colorBrushRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+  },
+  colorsList: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 7,
-    paddingHorizontal: 12,
+    paddingVertical: 2,
+  },
+  colorDot: {
+    width: 24,
+    height: 24,
+    borderRadius: 12,
+  },
+  sizesRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+  },
+  sizeBtn: {
+    width: 28,
+    height: 28,
+    borderRadius: 9,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  stampPill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 7,
+    paddingHorizontal: 14,
     paddingVertical: 10,
     borderRadius: 14,
   },
-  dot: { width: 12, height: 12, borderRadius: 6 },
-  saveBtn: {
+  fontChip: {
+    paddingHorizontal: 14,
+    paddingVertical: 9,
+    borderRadius: 12,
+  },
+  themeChip: {
     flexDirection: 'row',
     alignItems: 'center',
-    justifyContent: 'center',
-    gap: 8,
-    paddingVertical: 15,
-    borderRadius: 16,
+    gap: 6,
+    paddingHorizontal: 12,
+    paddingVertical: 9,
+    borderRadius: 12,
   },
 });

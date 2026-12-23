@@ -1,14 +1,14 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- 2. Beside Chat Widget (4x2) — Bulletproof dual-direction chat bubbles (no setGravity reflection!) -->
+<!-- 3. Chat Widget — Borderless Midnight Twilight Rose messaging widget (3x2 / 4x2 / 4x4) -->
 <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
     android:id="@+id/chat_widget_root"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
     android:background="@drawable/bg_widget_beside"
     android:orientation="vertical"
-    android:padding="13dp">
+    android:padding="14dp">
 
-    <!-- Header bar -->
+    <!-- Header -->
     <LinearLayout
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
@@ -16,18 +16,18 @@
         android:orientation="horizontal">
 
         <FrameLayout
-            android:layout_width="28dp"
-            android:layout_height="28dp">
+            android:layout_width="32dp"
+            android:layout_height="32dp">
 
             <TextView
                 android:id="@+id/chat_widget_initials"
-                android:layout_width="28dp"
-                android:layout_height="28dp"
+                android:layout_width="32dp"
+                android:layout_height="32dp"
                 android:background="@drawable/bg_widget_avatar_rose"
                 android:gravity="center"
                 android:text="P"
                 android:textColor="#FFFDECF0"
-                android:textSize="12sp"
+                android:textSize="13sp"
                 android:textStyle="bold" />
 
             <ImageView
@@ -38,214 +38,349 @@
                 android:src="@drawable/bg_widget_dot_offline" />
         </FrameLayout>
 
-        <TextView
-            android:id="@+id/chat_widget_title"
+        <LinearLayout
             android:layout_width="0dp"
             android:layout_height="wrap_content"
             android:layout_marginStart="9dp"
             android:layout_weight="1"
-            android:ellipsize="end"
-            android:maxLines="1"
-            android:text="Chat"
-            android:textColor="#FFF6F2F4"
-            android:textSize="14sp"
-            android:textStyle="bold" />
+            android:orientation="vertical">
+
+            <TextView
+                android:id="@+id/chat_widget_title"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:ellipsize="end"
+                android:maxLines="1"
+                android:text="Chat"
+                android:textColor="#FFF6F2F4"
+                android:textSize="14sp"
+                android:textStyle="bold" />
+
+            <TextView
+                android:id="@+id/chat_widget_sub"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:text="Online"
+                android:textColor="#FF72D6B0"
+                android:textSize="10.5sp"
+                android:textStyle="bold" />
+        </LinearLayout>
 
         <TextView
+            android:id="@+id/chat_widget_reply_pill"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
-            android:background="@drawable/bg_widget_chip_subtle"
+            android:background="@drawable/bg_widget_author_rose"
             android:paddingHorizontal="11dp"
-            android:paddingVertical="4dp"
-            android:text="Reply"
-            android:textColor="#FFF08A9D"
+            android:paddingVertical="5dp"
+            android:text="Reply ↗"
+            android:textColor="#FFF8C5D0"
             android:textSize="10.5sp"
             android:textStyle="bold" />
     </LinearLayout>
 
-    <!-- Slot 1 -->
-    <LinearLayout
-        android:id="@+id/chat_s1_in"
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:layout_marginTop="10dp"
-        android:gravity="start|center_vertical"
-        android:orientation="horizontal"
-        android:visibility="gone">
-        <TextView
-            android:id="@+id/chat_s1_in_text"
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:background="@drawable/bg_widget_bubble_in"
-            android:ellipsize="end"
-            android:maxLines="1"
-            android:maxWidth="240dp"
-            android:paddingHorizontal="11dp"
-            android:paddingVertical="6dp"
-            android:textColor="#FFF6F2F4"
-            android:textSize="12sp" />
-        <TextView
-            android:id="@+id/chat_s1_in_time"
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:layout_marginStart="6dp"
-            android:textColor="#FF8A7E96"
-            android:textSize="9.5sp" />
-    </LinearLayout>
-    <LinearLayout
-        android:id="@+id/chat_s1_out"
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:layout_marginTop="10dp"
-        android:gravity="end|center_vertical"
-        android:orientation="horizontal"
-        android:visibility="gone">
-        <TextView
-            android:id="@+id/chat_s1_out_time"
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:layout_marginEnd="6dp"
-            android:textColor="#FF8A7E96"
-            android:textSize="9.5sp" />
-        <TextView
-            android:id="@+id/chat_s1_out_text"
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:background="@drawable/bg_widget_bubble_out"
-            android:ellipsize="end"
-            android:maxLines="1"
-            android:maxWidth="240dp"
-            android:paddingHorizontal="11dp"
-            android:paddingVertical="6dp"
-            android:textColor="#FFFDECF0"
-            android:textSize="12sp" />
-    </LinearLayout>
-
-    <!-- Slot 2 -->
-    <LinearLayout
-        android:id="@+id/chat_s2_in"
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:layout_marginTop="7dp"
-        android:gravity="start|center_vertical"
-        android:orientation="horizontal"
-        android:visibility="gone">
-        <TextView
-            android:id="@+id/chat_s2_in_text"
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:background="@drawable/bg_widget_bubble_in"
-            android:ellipsize="end"
-            android:maxLines="1"
-            android:maxWidth="240dp"
-            android:paddingHorizontal="11dp"
-            android:paddingVertical="6dp"
-            android:textColor="#FFF6F2F4"
-            android:textSize="12sp" />
-        <TextView
-            android:id="@+id/chat_s2_in_time"
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:layout_marginStart="6dp"
-            android:textColor="#FF8A7E96"
-            android:textSize="9.5sp" />
-    </LinearLayout>
-    <LinearLayout
-        android:id="@+id/chat_s2_out"
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:layout_marginTop="7dp"
-        android:gravity="end|center_vertical"
-        android:orientation="horizontal"
-        android:visibility="gone">
-        <TextView
-            android:id="@+id/chat_s2_out_time"
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:layout_marginEnd="6dp"
-            android:textColor="#FF8A7E96"
-            android:textSize="9.5sp" />
-        <TextView
-            android:id="@+id/chat_s2_out_text"
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:background="@drawable/bg_widget_bubble_out"
-            android:ellipsize="end"
-            android:maxLines="1"
-            android:maxWidth="240dp"
-            android:paddingHorizontal="11dp"
-            android:paddingVertical="6dp"
-            android:textColor="#FFFDECF0"
-            android:textSize="12sp" />
-    </LinearLayout>
-
-    <!-- Slot 3 -->
-    <LinearLayout
-        android:id="@+id/chat_s3_in"
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:layout_marginTop="7dp"
-        android:gravity="start|center_vertical"
-        android:orientation="horizontal"
-        android:visibility="gone">
-        <TextView
-            android:id="@+id/chat_s3_in_text"
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:background="@drawable/bg_widget_bubble_in"
-            android:ellipsize="end"
-            android:maxLines="1"
-            android:maxWidth="240dp"
-            android:paddingHorizontal="11dp"
-            android:paddingVertical="6dp"
-            android:textColor="#FFF6F2F4"
-            android:textSize="12sp" />
-        <TextView
-            android:id="@+id/chat_s3_in_time"
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:layout_marginStart="6dp"
-            android:textColor="#FF8A7E96"
-            android:textSize="9.5sp" />
-    </LinearLayout>
-    <LinearLayout
-        android:id="@+id/chat_s3_out"
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:layout_marginTop="7dp"
-        android:gravity="end|center_vertical"
-        android:orientation="horizontal"
-        android:visibility="gone">
-        <TextView
-            android:id="@+id/chat_s3_out_time"
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:layout_marginEnd="6dp"
-            android:textColor="#FF8A7E96"
-            android:textSize="9.5sp" />
-        <TextView
-            android:id="@+id/chat_s3_out_text"
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:background="@drawable/bg_widget_bubble_out"
-            android:ellipsize="end"
-            android:maxLines="1"
-            android:maxWidth="240dp"
-            android:paddingHorizontal="11dp"
-            android:paddingVertical="6dp"
-            android:textColor="#FFFDECF0"
-            android:textSize="12sp" />
-    </LinearLayout>
-
+    <!-- Day pill divider on large sizes -->
     <TextView
-        android:id="@+id/chat_widget_empty"
+        android:id="@+id/chat_widget_today"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_gravity="center_horizontal"
+        android:layout_marginTop="8dp"
+        android:background="@drawable/bg_widget_tile_plum"
+        android:paddingHorizontal="10dp"
+        android:paddingVertical="2dp"
+        android:text="Recent"
+        android:textColor="#FFB9AFC2"
+        android:textSize="9.5sp"
+        android:textStyle="bold"
+        android:visibility="gone" />
+
+    <!-- Messages Container -->
+    <LinearLayout
         android:layout_width="match_parent"
         android:layout_height="0dp"
         android:layout_weight="1"
-        android:gravity="center"
-        android:text="Say hi to your partner ❤️"
-        android:textColor="#FFB9AFC2"
-        android:textSize="12.5sp"
-        android:visibility="visible" />
+        android:gravity="center_vertical"
+        android:orientation="vertical">
+
+        <!-- Slot 1 -->
+        <LinearLayout
+            android:id="@+id/chat_s1_in"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="7dp"
+            android:gravity="start|center_vertical"
+            android:orientation="horizontal"
+            android:visibility="gone">
+            <TextView
+                android:id="@+id/chat_s1_in_text"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:background="@drawable/bg_widget_bubble_in"
+                android:ellipsize="end"
+                android:maxLines="2"
+                android:maxWidth="230dp"
+                android:paddingHorizontal="12dp"
+                android:paddingVertical="6dp"
+                android:textColor="#FFF6F2F4"
+                android:textSize="12sp" />
+            <TextView
+                android:id="@+id/chat_s1_in_time"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginStart="6dp"
+                android:textColor="#FF9A8FA8"
+                android:textSize="9.5sp" />
+        </LinearLayout>
+        <LinearLayout
+            android:id="@+id/chat_s1_out"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="7dp"
+            android:gravity="end|center_vertical"
+            android:orientation="horizontal"
+            android:visibility="gone">
+            <TextView
+                android:id="@+id/chat_s1_out_time"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginEnd="6dp"
+                android:textColor="#FF9A8FA8"
+                android:textSize="9.5sp" />
+            <TextView
+                android:id="@+id/chat_s1_out_text"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:background="@drawable/bg_widget_bubble_out"
+                android:ellipsize="end"
+                android:maxLines="2"
+                android:maxWidth="230dp"
+                android:paddingHorizontal="12dp"
+                android:paddingVertical="6dp"
+                android:textColor="#FFFDECF0"
+                android:textSize="12sp" />
+        </LinearLayout>
+
+        <!-- Slot 2 -->
+        <LinearLayout
+            android:id="@+id/chat_s2_in"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="6dp"
+            android:gravity="start|center_vertical"
+            android:orientation="horizontal"
+            android:visibility="gone">
+            <TextView
+                android:id="@+id/chat_s2_in_text"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:background="@drawable/bg_widget_bubble_in"
+                android:ellipsize="end"
+                android:maxLines="2"
+                android:maxWidth="230dp"
+                android:paddingHorizontal="12dp"
+                android:paddingVertical="6dp"
+                android:textColor="#FFF6F2F4"
+                android:textSize="12sp" />
+            <TextView
+                android:id="@+id/chat_s2_in_time"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginStart="6dp"
+                android:textColor="#FF9A8FA8"
+                android:textSize="9.5sp" />
+        </LinearLayout>
+        <LinearLayout
+            android:id="@+id/chat_s2_out"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="6dp"
+            android:gravity="end|center_vertical"
+            android:orientation="horizontal"
+            android:visibility="gone">
+            <TextView
+                android:id="@+id/chat_s2_out_time"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginEnd="6dp"
+                android:textColor="#FF9A8FA8"
+                android:textSize="9.5sp" />
+            <TextView
+                android:id="@+id/chat_s2_out_text"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:background="@drawable/bg_widget_bubble_out"
+                android:ellipsize="end"
+                android:maxLines="2"
+                android:maxWidth="230dp"
+                android:paddingHorizontal="12dp"
+                android:paddingVertical="6dp"
+                android:textColor="#FFFDECF0"
+                android:textSize="12sp" />
+        </LinearLayout>
+
+        <!-- Slot 3 -->
+        <LinearLayout
+            android:id="@+id/chat_s3_in"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="6dp"
+            android:gravity="start|center_vertical"
+            android:orientation="horizontal"
+            android:visibility="gone">
+            <ImageView
+                android:layout_width="6dp"
+                android:layout_height="6dp"
+                android:layout_marginEnd="6dp"
+                android:src="@drawable/bg_widget_unread_dot" />
+            <TextView
+                android:id="@+id/chat_s3_in_text"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:background="@drawable/bg_widget_bubble_in"
+                android:ellipsize="end"
+                android:maxLines="2"
+                android:maxWidth="220dp"
+                android:paddingHorizontal="12dp"
+                android:paddingVertical="6dp"
+                android:textColor="#FFF6F2F4"
+                android:textSize="12sp" />
+            <TextView
+                android:id="@+id/chat_s3_in_time"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginStart="6dp"
+                android:textColor="#FF9A8FA8"
+                android:textSize="9.5sp" />
+        </LinearLayout>
+        <LinearLayout
+            android:id="@+id/chat_s3_out"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="6dp"
+            android:gravity="end|center_vertical"
+            android:orientation="horizontal"
+            android:visibility="gone">
+            <TextView
+                android:id="@+id/chat_s3_out_time"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginEnd="6dp"
+                android:textColor="#FF9A8FA8"
+                android:textSize="9.5sp" />
+            <TextView
+                android:id="@+id/chat_s3_out_text"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:background="@drawable/bg_widget_bubble_out"
+                android:ellipsize="end"
+                android:maxLines="2"
+                android:maxWidth="230dp"
+                android:paddingHorizontal="12dp"
+                android:paddingVertical="6dp"
+                android:textColor="#FFFDECF0"
+                android:textSize="12sp" />
+        </LinearLayout>
+
+        <!-- Slot 4 (visible on large 4x4) -->
+        <LinearLayout
+            android:id="@+id/chat_s4_in"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="6dp"
+            android:gravity="start|center_vertical"
+            android:orientation="horizontal"
+            android:visibility="gone">
+            <TextView
+                android:id="@+id/chat_s4_in_text"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:background="@drawable/bg_widget_bubble_in"
+                android:ellipsize="end"
+                android:maxLines="2"
+                android:maxWidth="230dp"
+                android:paddingHorizontal="12dp"
+                android:paddingVertical="6dp"
+                android:textColor="#FFF6F2F4"
+                android:textSize="12sp" />
+            <TextView
+                android:id="@+id/chat_s4_in_time"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginStart="6dp"
+                android:textColor="#FF9A8FA8"
+                android:textSize="9.5sp" />
+        </LinearLayout>
+        <LinearLayout
+            android:id="@+id/chat_s4_out"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="6dp"
+            android:gravity="end|center_vertical"
+            android:orientation="horizontal"
+            android:visibility="gone">
+            <TextView
+                android:id="@+id/chat_s4_out_time"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginEnd="6dp"
+                android:textColor="#FF9A8FA8"
+                android:textSize="9.5sp" />
+            <TextView
+                android:id="@+id/chat_s4_out_text"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:background="@drawable/bg_widget_bubble_out"
+                android:ellipsize="end"
+                android:maxLines="2"
+                android:maxWidth="230dp"
+                android:paddingHorizontal="12dp"
+                android:paddingVertical="6dp"
+                android:textColor="#FFFDECF0"
+                android:textSize="12sp" />
+        </LinearLayout>
+
+        <TextView
+            android:id="@+id/chat_widget_empty"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:gravity="center"
+            android:paddingVertical="18dp"
+            android:text="Say hi to your partner ❤️"
+            android:textColor="#FFB9AFC2"
+            android:textSize="12.5sp"
+            android:visibility="visible" />
+    </LinearLayout>
+
+    <!-- Sleek quick-reply bar mockup on large 4x4 -->
+    <LinearLayout
+        android:id="@+id/chat_widget_reply_bar"
+        android:layout_width="match_parent"
+        android:layout_height="34dp"
+        android:layout_marginTop="8dp"
+        android:background="@drawable/bg_widget_reply_bar"
+        android:gravity="center_vertical"
+        android:orientation="horizontal"
+        android:paddingStart="13dp"
+        android:paddingEnd="6dp"
+        android:visibility="gone">
+
+        <TextView
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_weight="1"
+            android:text="Say something sweet…"
+            android:textColor="#FF9A8FA8"
+            android:textSize="11.5sp" />
+
+        <TextView
+            android:layout_width="24dp"
+            android:layout_height="24dp"
+            android:background="@drawable/bg_widget_send_circle"
+            android:gravity="center"
+            android:text="➤"
+            android:textColor="#FFF08A9D"
+            android:textSize="11sp" />
+    </LinearLayout>
 
 </LinearLayout>

@@ -20,6 +20,7 @@ import android.graphics.PorterDuffXfermode
 import android.graphics.RectF
 import android.graphics.Typeface
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import android.text.SpannableString
 import android.text.Spanned
@@ -136,6 +137,12 @@ private fun resolveCountdownTarget(obj: JSONObject, nowMs: Long): Triple<Long, S
     timeZone = TimeZone.getTimeZone("UTC")
   }
   return Triple(targetMs, dateFmt.format(Date(targetMs)), repeatYearly)
+}
+
+private fun enableRoundedClip(views: RemoteViews, rootId: Int) {
+  if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+    views.setBoolean(rootId, "setClipToOutline", true)
+  }
 }
 
 private fun getWidgetBounds(mgr: AppWidgetManager, id: Int): Pair<Int, Int> {
@@ -296,7 +303,64 @@ class BesideMapWidget : AppWidgetProvider() {
     @Volatile private var lastFetchKey = ""
 
     private fun tileFile(context: Context): File =
-      File(context.applicationContext.filesDir, "widget_map_cache_v2.png")
+      File(context.applicationContext.filesDir, "widget_map_cache_v3_twilight.png")
+
+    /**
+     * Remaps standard OSM light tiles directly into Beside's Midnight Twilight Rose palette:
+     * land -> #1D1829, buildings -> #272138, water -> #19334F, parks -> #1C3833,
+     * major roads -> #C86E82 / #F08A9D, minor streets -> #3B3350, labels -> #B8ACC8.
+     */
+    private fun transformToTwilightRose(src: Bitmap): Bitmap {
+      val w = src.width
+      val h = src.height
+      val pixels = IntArray(w * h)
+      src.getPixels(pixels, 0, w, 0, 0, w, h)
+      for (i in pixels.indices) {
+        val c = pixels[i]
+        val r = (c shr 16) and 0xFF
+        val g = (c shr 8) and 0xFF
+        val b = c and 0xFF
+        val lum = (r * 299 + g * 587 + b * 114) / 1000
+        val out = when {
+          // Deep blue water bodies & rivers
+          b > r + 16 && b > g + 4 -> {
+            Color.rgb(25, 51, 79)
+          }
+          // Parks, gardens, forests (green-tinted)
+          g > r + 8 && g > b + 6 && lum > 130 -> {
+            Color.rgb(28, 56, 51)
+          }
+          // Major highways / primary roads (warm orange, yellow, or pink OSM fills)
+          (r > 195 && g > 105 && r - b > 35) || (r > 215 && b in 120..205 && r - g > 25) -> {
+            if (lum > 195) Color.rgb(214, 118, 138) else Color.rgb(126, 71, 92)
+          }
+          // Pure white / bright cream local streets
+          lum >= 242 && abs(r - g) < 12 && abs(g - b) < 12 -> {
+            Color.rgb(59, 51, 80)
+          }
+          // Secondary roads / road casings
+          lum in 226..241 && abs(r - g) < 14 -> {
+            Color.rgb(44, 38, 60)
+          }
+          // Buildings
+          lum in 195..225 && abs(r - g) < 14 -> {
+            Color.rgb(38, 32, 53)
+          }
+          // Street names & dark labels
+          lum < 115 -> {
+            Color.rgb(168, 155, 184)
+          }
+          // Default land mass
+          else -> {
+            Color.rgb(29, 24, 41)
+          }
+        }
+        pixels[i] = (0xFF shl 24) or (out and 0x00FFFFFF)
+      }
+      val dst = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+      dst.setPixels(pixels, 0, w, 0, 0, w, h)
+      return dst
+    }
 
     private fun fetchTileBitmap(zoom: Int, x: Int, y: Int): Bitmap? {
       val maxTile = 1 shl zoom
@@ -375,33 +439,23 @@ class BesideMapWidget : AppWidgetProvider() {
           val srcLeft = (centerX - outW / 2f).roundToInt().coerceIn(0, 768 - outW)
           val srcTop = (centerY - outH / 2f).roundToInt().coerceIn(0, 768 - outH)
 
-          val mapLayer = Bitmap.createBitmap(outW, outH, Bitmap.Config.ARGB_8888)
-          val canvas = Canvas(mapLayer)
-
-          // Tasteful gentle desaturate + darken (keeps streets & labels 100% readable!)
-          val sat = ColorMatrix().apply { setSaturation(0.55f) }
-          val dim = ColorMatrix(
-            floatArrayOf(
-              0.82f, 0f, 0f, 0f, 0f,
-              0f, 0.80f, 0f, 0f, 0f,
-              0f, 0f, 0.88f, 0f, 8f,
-              0f, 0f, 0f, 1f, 0f
-            )
-          )
-          sat.postConcat(dim)
-          val mapPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG).apply {
-            colorFilter = ColorMatrixColorFilter(sat)
-          }
-          canvas.drawBitmap(
-            mosaic,
-            android.graphics.Rect(srcLeft, srcTop, srcLeft + outW, srcTop + outH),
-            android.graphics.Rect(0, 0, outW, outH),
-            mapPaint
-          )
+          val cropped = Bitmap.createBitmap(mosaic, srcLeft, srcTop, outW, outH)
           mosaic.recycle()
 
-          // Subtle plum vignette wash for Midnight Twilight harmony
-          canvas.drawColor(Color.argb(46, 22, 19, 31))
+          val mapLayer = transformToTwilightRose(cropped)
+          cropped.recycle()
+          val canvas = Canvas(mapLayer)
+
+          // Soft ambient top-right rose wash matching app theme
+          val washPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            shader = android.graphics.RadialGradient(
+              outW * 0.88f, outH * 0.08f, outW * 0.55f,
+              Color.argb(38, 240, 138, 157),
+              Color.TRANSPARENT,
+              android.graphics.Shader.TileMode.CLAMP
+            )
+          }
+          canvas.drawRect(0f, 0f, outW.toFloat(), outH.toFloat(), washPaint)
 
           // Marker at exact true screen coordinate (shifted slightly upward for bottom scrim balance)
           val px = (centerX - srcLeft).coerceIn(48f, outW - 48f)
@@ -449,21 +503,12 @@ class BesideMapWidget : AppWidgetProvider() {
           val textY = py - (fm.ascent + fm.descent) / 2f
           canvas.drawText(initials, px, textY, txtPaint)
 
-          // Clip to rounded widget corners so map sits seamlessly inside card frame
-          val rounded = Bitmap.createBitmap(outW, outH, Bitmap.Config.ARGB_8888)
-          val rCanvas = Canvas(rounded)
-          val clipPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.WHITE }
-          rCanvas.drawRoundRect(RectF(0f, 0f, outW.toFloat(), outH.toFloat()), 44f, 44f, clipPaint)
-          clipPaint.xfermode = PorterDuffXfermode(PorterDuff.Mode.SRC_IN)
-          rCanvas.drawBitmap(mapLayer, 0f, 0f, clipPaint)
-          mapLayer.recycle()
-
-          val tmp = File(context.applicationContext.filesDir, "widget_map_cache_v2.tmp")
+          val tmp = File(context.applicationContext.filesDir, "widget_map_cache_v3.tmp")
           FileOutputStream(tmp).use { fos ->
-            rounded.compress(Bitmap.CompressFormat.PNG, 92, fos)
+            mapLayer.compress(Bitmap.CompressFormat.PNG, 92, fos)
             fos.fd.sync()
           }
-          rounded.recycle()
+          mapLayer.recycle()
           if (!tmp.renameTo(tileFile(context))) {
             tmp.copyTo(tileFile(context), overwrite = true)
             tmp.delete()
@@ -477,6 +522,7 @@ class BesideMapWidget : AppWidgetProvider() {
 
     private fun update(context: Context, mgr: AppWidgetManager, id: Int) {
       val views = RemoteViews(context.packageName, R.layout.widget_beside_map)
+      enableRoundedClip(views, R.id.map_widget_root)
       val snap = BesideBackgroundPrefs.getWidgetSnapshot(context)
       val bundle = BesideBackgroundPrefs.getWidgetBundle(context)
       val isApprox = bundle.optBoolean("isApprox", false)
@@ -568,6 +614,7 @@ class BesideChatWidget : AppWidgetProvider() {
 
     private fun update(context: Context, mgr: AppWidgetManager, id: Int) {
       val views = RemoteViews(context.packageName, R.layout.widget_beside_chat)
+      enableRoundedClip(views, R.id.chat_widget_root)
       val bundle = BesideBackgroundPrefs.getWidgetBundle(context)
       val pName = bundle.optString("partnerName", "Partner").ifBlank { "Partner" }
       val selfName = bundle.optString("selfName", "")
@@ -578,35 +625,42 @@ class BesideChatWidget : AppWidgetProvider() {
 
       views.setTextViewText(R.id.chat_widget_title, pName)
       views.setTextViewText(R.id.chat_widget_initials, initials)
+      views.setTextViewText(R.id.chat_widget_sub, if (isOnline) "Online" else "Last check-in")
+      views.setTextColor(R.id.chat_widget_sub, if (isOnline) 0xFF72D6B0.toInt() else 0xFF9A8FA8.toInt())
       views.setImageViewResource(
         R.id.chat_widget_dot,
         if (isOnline) R.drawable.bg_widget_dot_online else R.drawable.bg_widget_dot_offline
       )
 
       val msgs = bundle.optJSONArray("messages") ?: JSONArray()
-      val inRows = intArrayOf(R.id.chat_s1_in, R.id.chat_s2_in, R.id.chat_s3_in)
-      val inTexts = intArrayOf(R.id.chat_s1_in_text, R.id.chat_s2_in_text, R.id.chat_s3_in_text)
-      val inTimes = intArrayOf(R.id.chat_s1_in_time, R.id.chat_s2_in_time, R.id.chat_s3_in_time)
-      val outRows = intArrayOf(R.id.chat_s1_out, R.id.chat_s2_out, R.id.chat_s3_out)
-      val outTexts = intArrayOf(R.id.chat_s1_out_text, R.id.chat_s2_out_text, R.id.chat_s3_out_text)
-      val outTimes = intArrayOf(R.id.chat_s1_out_time, R.id.chat_s2_out_time, R.id.chat_s3_out_time)
+      val inRows = intArrayOf(R.id.chat_s1_in, R.id.chat_s2_in, R.id.chat_s3_in, R.id.chat_s4_in)
+      val inTexts = intArrayOf(R.id.chat_s1_in_text, R.id.chat_s2_in_text, R.id.chat_s3_in_text, R.id.chat_s4_in_text)
+      val inTimes = intArrayOf(R.id.chat_s1_in_time, R.id.chat_s2_in_time, R.id.chat_s3_in_time, R.id.chat_s4_in_time)
+      val outRows = intArrayOf(R.id.chat_s1_out, R.id.chat_s2_out, R.id.chat_s3_out, R.id.chat_s4_out)
+      val outTexts = intArrayOf(R.id.chat_s1_out_text, R.id.chat_s2_out_text, R.id.chat_s3_out_text, R.id.chat_s4_out_text)
+      val outTimes = intArrayOf(R.id.chat_s1_out_time, R.id.chat_s2_out_time, R.id.chat_s3_out_time, R.id.chat_s4_out_time)
+
+      val (_, minH) = getWidgetBounds(mgr, id)
+      val isLarge = minH >= 200
+      views.setViewVisibility(R.id.chat_widget_today, if (isLarge && msgs.length() > 0) View.VISIBLE else View.GONE)
+      views.setViewVisibility(R.id.chat_widget_reply_bar, if (isLarge) View.VISIBLE else View.GONE)
 
       if (msgs.length() == 0) {
         views.setViewVisibility(R.id.chat_widget_empty, View.VISIBLE)
-        for (i in 0..2) {
+        for (i in 0..3) {
           views.setViewVisibility(inRows[i], View.GONE)
           views.setViewVisibility(outRows[i], View.GONE)
         }
       } else {
         views.setViewVisibility(R.id.chat_widget_empty, View.GONE)
-        val (_, minH) = getWidgetBounds(mgr, id)
         val maxShown = when {
           minH < 115 -> 1
           minH < 165 -> 2
-          else -> 3
+          minH < 215 -> 3
+          else -> 4
         }
         val start = (msgs.length() - maxShown).coerceAtLeast(0)
-        for (slot in 0..2) {
+        for (slot in 0..3) {
           val idx = start + slot
           if (slot < maxShown && idx < msgs.length()) {
             val m = msgs.optJSONObject(idx) ?: JSONObject()
@@ -665,18 +719,31 @@ class BesideMoodWidget : AppWidgetProvider() {
 
     private fun update(context: Context, mgr: AppWidgetManager, id: Int) {
       val views = RemoteViews(context.packageName, R.layout.widget_beside_mood)
+      enableRoundedClip(views, R.id.mood_widget_root)
       val bundle = BesideBackgroundPrefs.getWidgetBundle(context)
       val pName = bundle.optString("partnerName", "Partner").ifBlank { "Partner" }
+      val selfName = bundle.optString("selfName", "You").ifBlank { "You" }
       val isOnline = bundle.optBoolean("partnerOnline", false)
       val emoji = bundle.optString("moodEmoji", "").ifBlank { "❤️" }
       val text = bundle.optString("moodText", "").ifBlank { "Set mood" }
+      val selfEmoji = bundle.optString("selfMoodEmoji", "").ifBlank { "✨" }
+      val selfText = bundle.optString("selfMoodText", "").ifBlank { "Set mood" }
+
       val (minW, minH) = getWidgetBounds(mgr, id)
+      val isWide = minW >= 220
+      views.setViewVisibility(R.id.mood_self_col, if (isWide) View.VISIBLE else View.GONE)
+      views.setViewVisibility(R.id.mood_divider_heart, if (isWide) View.VISIBLE else View.GONE)
+      views.setTextViewText(R.id.mood_self_name, selfName)
+      views.setTextViewText(R.id.mood_self_emoji, selfEmoji)
+      views.setTextViewText(R.id.mood_self_text, selfText)
+
       val emojiSp = when {
-        minW >= 200 && minH >= 170 -> 52f
-        minW < 100 || minH < 95 -> 28f
-        else -> 38f
+        minW >= 200 && minH >= 170 -> 46f
+        minW < 100 || minH < 95 -> 26f
+        else -> 34f
       }
       views.setTextViewTextSize(R.id.mood_widget_emoji, TypedValue.COMPLEX_UNIT_SP, emojiSp)
+      views.setTextViewTextSize(R.id.mood_self_emoji, TypedValue.COMPLEX_UNIT_SP, emojiSp)
       views.setTextViewText(R.id.mood_widget_emoji, emoji)
       views.setTextViewText(R.id.mood_widget_name, pName)
       views.setTextViewText(R.id.mood_widget_text, text)
@@ -717,6 +784,7 @@ class BesideNoteWidget : AppWidgetProvider() {
 
     private fun update(context: Context, mgr: AppWidgetManager, id: Int) {
       val views = RemoteViews(context.packageName, R.layout.widget_beside_note)
+      enableRoundedClip(views, R.id.note_widget_root)
       val bundle = BesideBackgroundPrefs.getWidgetBundle(context)
       val snap = BesideBackgroundPrefs.getWidgetSnapshot(context)
       val (minW, minH) = getWidgetBounds(mgr, id)
@@ -728,13 +796,19 @@ class BesideNoteWidget : AppWidgetProvider() {
       val color = bundle.optString("noteColor", "rose")
       val age = formatWidgetRelAge(bundle.optString("noteUpdatedAt", ""))
 
-      val (bgRes, textColor, accentColor) = when (color) {
+      // Unmistakable author identity: YOU WROTE (sky badge) vs ♥ FROM <PARTNER> (rose/gold badge)
+      val isSelfAuthor = bundle.optBoolean("noteAuthorIsSelf", false)
+      val authorName = bundle.optString("noteAuthorName", if (isSelfAuthor) "You" else bundle.optString("partnerName", "Partner"))
+      val authorInitials = bundle.optString("noteAuthorInitials", authorName.take(1).uppercase(Locale.getDefault())).ifBlank { "♥" }.take(2)
+      val effectiveColor = if (isSelfAuthor && color == "rose") "ocean" else color
+
+      val (bgRes, textColor, accentColor) = when (effectiveColor) {
         "gold" -> Triple(R.drawable.bg_note_gold, 0xFFFFF4DC.toInt(), 0xFFF0C987.toInt())
         "mint" -> Triple(R.drawable.bg_note_mint, 0xFFE6FBF2.toInt(), 0xFF72D6B0.toInt())
-        "ocean" -> Triple(R.drawable.bg_note_ocean, 0xFFE6F1FC.toInt(), 0xFF8DBAE8.toInt())
+        "ocean" -> Triple(R.drawable.bg_note_ocean, 0xFFEAF3FC.toInt(), 0xFF8DBAE8.toInt())
         "berry" -> Triple(R.drawable.bg_note_berry, 0xFFF6EBFC.toInt(), 0xFFC98BE8.toInt())
         "cream" -> Triple(R.drawable.bg_note_cream, 0xFF2F241A.toInt(), 0xFFB87846.toInt())
-        else -> Triple(R.drawable.bg_note_rose, 0xFFFDECF0.toInt(), 0xFFF08A9D.toInt())
+        else -> Triple(R.drawable.bg_note_rose, 0xFFFFF0F4.toInt(), 0xFFF08A9D.toInt())
       }
 
       views.setInt(R.id.note_widget_root, "setBackgroundResource", bgRes)
@@ -742,12 +816,28 @@ class BesideNoteWidget : AppWidgetProvider() {
       views.setTextColor(R.id.note_widget_label, accentColor)
       views.setTextColor(R.id.note_widget_time, accentColor)
       views.setTextViewText(R.id.note_widget_time, if (age.isNotBlank()) age else "")
-      views.setTextViewText(R.id.note_widget_label, when (font) {
-        "love" -> "♥ LOVE NOTE"
-        "serif" -> "✦ CLASSIC NOTE"
-        "mono" -> "> TYPED NOTE"
-        else -> "✦ BESIDE NOTE"
-      })
+      views.setTextViewText(R.id.note_widget_avatar, authorInitials)
+      views.setInt(
+        R.id.note_widget_avatar,
+        "setBackgroundResource",
+        if (isSelfAuthor) R.drawable.bg_widget_avatar_sky else R.drawable.bg_widget_avatar_rose
+      )
+      views.setInt(
+        R.id.note_widget_label,
+        "setBackgroundResource",
+        when {
+          isSelfAuthor -> R.drawable.bg_widget_author_sky
+          effectiveColor == "gold" -> R.drawable.bg_widget_author_gold
+          else -> R.drawable.bg_widget_author_rose
+        }
+      )
+      val senderPillText = if (isSelfAuthor) {
+        if (minW < 150) "YOU" else "YOU WROTE"
+      } else {
+        val shortName = authorName.uppercase(Locale.getDefault()).take(12)
+        if (minW < 150) shortName else "♥ FROM $shortName"
+      }
+      views.setTextViewText(R.id.note_widget_label, senderPillText)
 
       val drawingBmp = if (hasDrawing) renderNoteDrawingBitmap(drawingJson, 640, 360) else null
       if (drawingBmp != null) {
@@ -811,6 +901,7 @@ class BesideChecklistWidget : AppWidgetProvider() {
 
     private fun update(context: Context, mgr: AppWidgetManager, id: Int) {
       val views = RemoteViews(context.packageName, R.layout.widget_beside_checklist)
+      enableRoundedClip(views, R.id.chk_widget_root)
       val bundle = BesideBackgroundPrefs.getWidgetBundle(context)
       val items = bundle.optJSONArray("checklist") ?: JSONArray()
 
@@ -902,6 +993,7 @@ class BesideCountdownWidget : AppWidgetProvider() {
 
     private fun update(context: Context, mgr: AppWidgetManager, id: Int) {
       val views = RemoteViews(context.packageName, R.layout.widget_beside_countdown)
+      enableRoundedClip(views, R.id.cd_widget_root)
       val bundle = BesideBackgroundPrefs.getWidgetBundle(context)
       val arr = bundle.optJSONArray("countdowns") ?: JSONArray()
       val nowMs = System.currentTimeMillis()
