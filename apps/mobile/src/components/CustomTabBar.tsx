@@ -7,6 +7,7 @@ import { getTranslations } from '../i18n/translations';
 import {
   ColoredChatTabIcon,
   ColoredHistoryTabIcon,
+  ColoredHubTabIcon,
   ColoredMapTabIcon,
   ColoredPlacesTabIcon,
   ColoredSleepTabIcon,
@@ -40,6 +41,8 @@ export function CustomTabBar({ state, emitter, navigateToTab }: TabBarProps) {
         return t.tabs.map;
       case 'chat':
         return t.tabs.chat;
+      case 'hub':
+        return language === 'fa' ? 'فضا' : 'Hub';
       case 'history':
         return t.tabs.history;
       case 'places':
@@ -57,6 +60,8 @@ export function CustomTabBar({ state, emitter, navigateToTab }: TabBarProps) {
         return <ColoredMapTabIcon active={active} />;
       case 'chat':
         return <ColoredChatTabIcon active={active} />;
+      case 'hub':
+        return <ColoredHubTabIcon active={active} />;
       case 'history':
         return <ColoredHistoryTabIcon active={active} />;
       case 'places':
@@ -67,6 +72,8 @@ export function CustomTabBar({ state, emitter, navigateToTab }: TabBarProps) {
         return <ColoredMapTabIcon active={active} />;
     }
   };
+
+  const visibleRoutes = state.routes.filter((r) => r.name !== 'sleep');
 
   return (
     <View
@@ -80,8 +87,11 @@ export function CustomTabBar({ state, emitter, navigateToTab }: TabBarProps) {
       ]}
     >
       <View style={styles.bar}>
-        {state.routes.map((route, index) => {
-          const isFocused = state.index === index;
+        {visibleRoutes.map((route) => {
+          const index = state.routes.findIndex((r) => r.key === route.key);
+          const isFocused =
+            state.index === index ||
+            (route.name === 'history' && state.routes[state.index]?.name === 'sleep');
           const label = labelForRoute(route.name);
           const color = isFocused
             ? theme.colors.primaryAccent
@@ -154,16 +164,17 @@ const styles = StyleSheet.create({
   },
   bar: {
     flexDirection: 'row',
-    paddingHorizontal: 8,
-    paddingTop: 6,
-    paddingBottom: 2,
+    paddingHorizontal: 10,
+    paddingTop: 7,
+    paddingBottom: 3,
+    gap: 2,
   },
   tabItem: {
     flex: 1,
     alignItems: 'center',
     justifyContent: 'center',
-    paddingVertical: 7,
-    gap: 3,
+    paddingVertical: 8,
+    gap: 4,
   },
   iconWrap: {
     position: 'relative',

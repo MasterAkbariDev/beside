@@ -874,6 +874,16 @@ class BesideTrackingModule(
   }
 
   @ReactMethod
+  fun setWidgetBundle(payloadJson: String, promise: Promise) {
+    try {
+      BesideBackgroundPrefs.saveWidgetBundle(reactApplicationContext, payloadJson)
+      promise.resolve(true)
+    } catch (_: Exception) {
+      promise.resolve(false)
+    }
+  }
+
+  @ReactMethod
   fun addListener(eventName: String) {
     // Required for NativeEventEmitter / DeviceEventEmitter compatibility
   }

@@ -85,6 +85,23 @@ export function ColoredPlacesTabIcon({ active }: { active: boolean }) {
   );
 }
 
+export function ColoredHubTabIcon({ active }: { active: boolean }) {
+  const stroke = active ? '#F08A9D' : INACTIVE_STROKE;
+  return (
+    <Svg width={22} height={22} viewBox="0 0 24 24">
+      <Path
+        d="M12 20.5 C12 20.5 4.2 15.6 4.2 9.4 C4.2 6.4 6.5 4.3 9.2 4.3 C10.7 4.3 11.7 5.2 12 6.1 C12.3 5.2 13.3 4.3 14.8 4.3 C17.5 4.3 19.8 6.4 19.8 9.4 C19.8 15.6 12 20.5 12 20.5 Z"
+        fill={active ? '#F08A9D' : 'none'}
+        fillOpacity={active ? 0.24 : 0}
+        stroke={stroke}
+        strokeWidth={1.8}
+        strokeLinejoin="round"
+      />
+      <Circle cx={17.5} cy={5.5} r={1.6} fill={active ? '#F0C987' : INACTIVE_STROKE} />
+    </Svg>
+  );
+}
+
 export function ColoredSleepTabIcon({ active }: { active: boolean }) {
   const stroke = active ? '#F08A9D' : INACTIVE_STROKE;
   return (

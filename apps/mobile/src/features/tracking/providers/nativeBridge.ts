@@ -117,6 +117,7 @@ interface BesideNativeModuleShape {
     togetherState: string,
     distanceText: string,
   ) => Promise<boolean>;
+  setWidgetBundle?: (payloadJson: string) => Promise<boolean>;
 }
 
 const nativeModule: BesideNativeModuleShape | undefined =
@@ -215,6 +216,40 @@ export async function setNativeWidgetMeta(params: {
       params.togetherState,
       params.distanceText,
     );
+  } catch {
+    return false;
+  }
+}
+
+export async function setNativeWidgetBundle(payload: {
+  partnerName: string;
+  partnerInitials?: string;
+  partnerOnline?: boolean;
+  selfName?: string;
+  batteryPercent?: number;
+  isCharging?: boolean;
+  networkType?: string;
+  wifiSsid?: string;
+  moodEmoji: string;
+  moodText: string;
+  moodUpdatedAt?: string;
+  noteText: string;
+  noteFont: string;
+  noteColor: string;
+  noteUpdatedAt?: string;
+  togetherState: string;
+  distanceText: string;
+  partnerLat?: number;
+  partnerLon?: number;
+  partnerAccuracyM?: number;
+  isApprox?: boolean;
+  countdowns: Array<{ id: string; title: string; targetAt: string; emoji: string; repeat?: string }>;
+  checklist: Array<{ id: string; text: string; completed: boolean }>;
+  messages: Array<{ id: string; sender: string; text: string; timestamp: string; isSelf?: boolean }>;
+}): Promise<boolean> {
+  if (Platform.OS !== 'android' || !nativeModule?.setWidgetBundle) return false;
+  try {
+    return await nativeModule.setWidgetBundle(JSON.stringify(payload));
   } catch {
     return false;
   }

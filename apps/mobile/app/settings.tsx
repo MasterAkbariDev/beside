@@ -213,7 +213,7 @@ export default function SettingsScreen() {
               textAlign: isFa ? 'right' : 'left',
             }}
           >
-            {isFa ? 'ظاهر، اتصال، حریم خصوصی و به‌روزرسانی' : 'Themes, pairing, privacy & updates'}
+            {isFa ? 'ظاهر، اتصال و به‌روزرسانی' : 'Themes, pairing & updates'}
           </Text>
         </View>
       </View>
@@ -630,22 +630,6 @@ export default function SettingsScreen() {
                 </View>
               </View>
             </View>
-
-            <Pressable onPress={() => router.push('/couple')} style={[styles.listRow, isFa && { flexDirection: 'row-reverse' }, { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: theme.colors.border }]}>
-              <Heart size={16} color={theme.colors.primaryAccent} />
-              <Text style={{ color: theme.colors.primaryText, fontSize: 13.5, flex: 1, textAlign: isFa ? 'right' : 'left' }}>
-                {isFa ? 'فضای دو نفره (یادداشت، حس‌و‌حال، لیست)' : 'Together Hub (Moods, Notes & Lists)'}
-              </Text>
-              <ChevronRight size={15} color={theme.colors.muted} />
-            </Pressable>
-
-            <Pressable onPress={() => router.push('/privacy')} style={[styles.listRow, isFa && { flexDirection: 'row-reverse' }, { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: theme.colors.border }]}>
-              <Shield size={16} color={theme.colors.success} />
-              <Text style={{ color: theme.colors.primaryText, fontSize: 13.5, flex: 1, textAlign: isFa ? 'right' : 'left' }}>
-                {isFa ? 'حریم خصوصی، لینک موقت و خروجی' : 'Privacy, Share Links & Export'}
-              </Text>
-              <ChevronRight size={15} color={theme.colors.muted} />
-            </Pressable>
 
             <Pressable onPress={() => router.push('/updates')} style={[styles.listRow, isFa && { flexDirection: 'row-reverse' }, { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: theme.colors.border }]}>
               <DownloadCloud size={16} color={theme.colors.primaryAccent} />

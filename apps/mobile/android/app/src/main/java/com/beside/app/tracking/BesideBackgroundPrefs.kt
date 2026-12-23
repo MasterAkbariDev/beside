@@ -207,7 +207,36 @@ object BesideBackgroundPrefs {
       obj.put("widget_together_state", togetherState.take(40))
       obj.put("widget_distance_text", distanceText.take(24))
     }
-    BesideStatusWidget.refreshAll(context)
+    BesideAllWidgets.refreshAll(context)
+  }
+
+  fun saveWidgetBundle(context: Context, payloadJson: String) {
+    try {
+      val parsed = JSONObject(payloadJson)
+      updateState(context) { obj ->
+        obj.put("widget_bundle_json", parsed.toString())
+      }
+      val lat = parsed.optDouble("partnerLat", Double.NaN)
+      val lon = parsed.optDouble("partnerLon", Double.NaN)
+      if (!lat.isNaN() && !lon.isNaN()) {
+        BesideMapWidget.maybeFetchMapBitmapAsync(
+          context,
+          lat,
+          lon,
+          parsed.optBoolean("isApprox", false)
+        )
+      }
+      BesideAllWidgets.refreshAll(context)
+    } catch (_: Exception) {}
+  }
+
+  fun getWidgetBundle(context: Context): JSONObject {
+    return try {
+      val raw = readState(context).optString("widget_bundle_json", "{}")
+      if (raw.isBlank()) JSONObject() else JSONObject(raw)
+    } catch (_: Exception) {
+      JSONObject()
+    }
   }
 
   data class WidgetSnapshot(
@@ -965,7 +994,7 @@ object BesideBackgroundPrefs {
         channelId = BesideLocationService.CHANNEL_ID
       )
       manager.notify(BesideLocationService.NOTIFICATION_ID, built)
-      BesideStatusWidget.refreshAll(context)
+      BesideAllWidgets.refreshAll(context)
     } catch (_: Exception) {
       // Ignore notification errors
     }

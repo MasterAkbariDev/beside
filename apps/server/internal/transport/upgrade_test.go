@@ -284,6 +284,9 @@ func TestUpgradeBubbleShareCoupleExportImportWebhooksAndBackup(t *testing.T) {
 	if pubRec.Code != http.StatusOK || !strings.Contains(pubRec.Header().Get("X-Robots-Tag"), "noindex") {
 		t.Fatalf("expected 200 with noindex header, got %d %v", pubRec.Code, pubRec.Header())
 	}
+	if !strings.Contains(pubRec.Body.String(), "maplibregl.Map") || !strings.Contains(pubRec.Body.String(), "openfreemap.org") {
+		t.Fatalf("expected embedded MapLibre web map using OpenFreeMap style in share view")
+	}
 	if strings.Contains(pubRec.Body.String(), "35.7219") {
 		t.Fatalf("share link leaked exact coordinate under bubble mode")
 	}
@@ -304,14 +307,31 @@ func TestUpgradeBubbleShareCoupleExportImportWebhooksAndBackup(t *testing.T) {
 	if r := doJSONReq(handler, "POST", "/v1/poke", tokA, `{"message":"Again"}`); r.Code != http.StatusTooManyRequests {
 		t.Fatalf("expected poke rate limit 429, got %d", r.Code)
 	}
-	_ = doJSONReq(handler, "PUT", "/v1/notes/sticky", tokA, `{"text":"Pick up bread"}`)
+	_ = doJSONReq(handler, "PUT", "/v1/notes/sticky", tokA, `{"text":"Pick up bread","fontStyle":"love","themeColor":"gold"}`)
 	if r := doJSONReq(handler, "GET", "/v1/notes/sticky", tokC, ""); r.Code != http.StatusForbidden {
 		t.Fatalf("expected unpaired third user 403 on sticky note, got %d", r.Code)
 	}
-	if r := doJSONReq(handler, "GET", "/v1/notes/sticky", tokB, ""); !strings.Contains(r.Body.String(), "Pick up bread") {
-		t.Fatalf("expected partner to read sticky note, got %s", r.Body.String())
+	noteResp := doJSONReq(handler, "GET", "/v1/notes/sticky", tokB, "")
+	if !strings.Contains(noteResp.Body.String(), "Pick up bread") || !strings.Contains(noteResp.Body.String(), `"fontStyle":"love"`) || !strings.Contains(noteResp.Body.String(), `"themeColor":"gold"`) {
+		t.Fatalf("expected partner to read styled sticky note, got %s", noteResp.Body.String())
 	}
 	_ = doJSONReq(handler, "POST", "/v1/countdowns", tokA, `{"title":"Weekend trip","targetAt":"2027-01-01T12:00:00Z","emoji":"✈️"}`)
+	cdYearly := doJSONReq(handler, "POST", "/v1/countdowns", tokA, `{"title":"Birthday","targetAt":"1998-05-10T12:00:00Z","emoji":"🎂","repeat":"yearly"}`)
+	if cdYearly.Code != http.StatusCreated || !strings.Contains(cdYearly.Body.String(), `"repeat":"yearly"`) {
+		t.Fatalf("expected yearly countdown created, got %d %s", cdYearly.Code, cdYearly.Body.String())
+	}
+	cdList := doJSONReq(handler, "GET", "/v1/countdowns", tokB, "")
+	if !strings.Contains(cdList.Body.String(), `"repeat":"yearly"`) {
+		t.Fatalf("expected partner to see repeat=yearly, got %s", cdList.Body.String())
+	}
+	// Stuck ongoing sleep row must auto-close when user reports isLikelySleeping=false
+	_ = doJSONReq(handler, "POST", "/v1/sleep", tokA, `{"id":"stuck-1","dateKey":"2026-12-22","sleepStart":"23:00","sleepStartAt":"2026-12-22T23:00:00Z","durationMinutes":30,"isOngoing":true}`)
+	_ = doJSONReq(handler, "POST", "/v1/status", tokA, `{"trackingStatus":"sharing_active","isLikelySleeping":false}`)
+	var ongoingCount int
+	_ = srv.DB.QueryRow(`SELECT COUNT(*) FROM sleep_sessions WHERE id = 'stuck-1' AND is_ongoing = 1`).Scan(&ongoingCount)
+	if ongoingCount != 0 {
+		t.Fatalf("expected stuck ongoing sleep session closed on awake status, got %d", ongoingCount)
+	}
 	chk := doJSONReq(handler, "POST", "/v1/checklist", tokA, `{"text":"Milk"}`)
 	var chkM map[string]any
 	_ = json.Unmarshal(chk.Body.Bytes(), &chkM)

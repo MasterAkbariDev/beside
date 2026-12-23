@@ -75,6 +75,7 @@ import {
   requestNotificationPermission,
   sendPartnerEventNotification,
   setNativeTrackingPolicy,
+  setNativeWidgetBundle,
   setNativeWidgetMeta,
   showNativeUpdateNotification,
   showPersistentPartnerNotification,
@@ -278,6 +279,53 @@ function updateTogetherAndWidget() {
     stickyNote: st.stickyNote?.text ?? '',
     togetherState: translateTogetherState(res.snapshot.state, st.language),
     distanceText: distText,
+  }).catch(() => { });
+  const pHasLoc = hasUsableLocation(st.partner.location);
+  const recentMsgs = st.partnerMessages
+    .filter((m) => m.sender !== 'system' && m.kind !== 'system')
+    .slice(-5)
+    .map((m) => ({
+      id: m.id,
+      sender: m.sender === 'self' ? st.selfProfile.name : st.partner.name,
+      text: m.text,
+      timestamp: m.timestamp,
+      isSelf: m.sender === 'self',
+    }));
+  setNativeWidgetBundle({
+    partnerName: st.partner.name,
+    partnerInitials: st.partner.initials,
+    partnerOnline: st.partner.isOnline,
+    selfName: st.selfProfile.name,
+    batteryPercent: st.partner.batteryPercent,
+    isCharging: st.partner.isCharging,
+    networkType: st.partner.networkType,
+    wifiSsid: st.partner.wifiSsid,
+    moodEmoji: st.partner.moodEmoji ?? '',
+    moodText: st.partner.moodText ?? '',
+    moodUpdatedAt: st.partner.moodExpiresAt ?? '',
+    noteText: st.stickyNote?.text ?? '',
+    noteFont: st.stickyNote?.fontStyle ?? 'modern',
+    noteColor: st.stickyNote?.themeColor ?? 'rose',
+    noteUpdatedAt: st.stickyNote?.updatedAt ?? '',
+    togetherState: translateTogetherState(res.snapshot.state, st.language),
+    distanceText: distText,
+    partnerLat: pHasLoc ? st.partner.location.coordinates.latitude : undefined,
+    partnerLon: pHasLoc ? st.partner.location.coordinates.longitude : undefined,
+    partnerAccuracyM: pHasLoc ? st.partner.location.accuracyMeters : undefined,
+    isApprox: st.partner.privacyMode === 'bubble',
+    countdowns: st.countdowns.slice(0, 8).map((c) => ({
+      id: c.id,
+      title: c.title,
+      targetAt: c.targetAt,
+      emoji: c.emoji,
+      repeat: c.repeat === 'yearly' ? 'yearly' : 'none',
+    })),
+    checklist: st.checklist.slice(0, 10).map((c) => ({
+      id: c.id,
+      text: c.text,
+      completed: c.completed,
+    })),
+    messages: recentMsgs,
   }).catch(() => { });
   if (res.proximityAlertFired && st.proximityEnabled && st.isPaired) {
     const isFa = st.language === 'fa';
@@ -712,9 +760,7 @@ export const useAppStore = create<AppState>((set, get) => ({
     })),
   setCoupleHubData: (patch) => {
     set((s) => ({ ...s, ...patch }));
-    if (patch.stickyNote !== undefined) {
-      updateTogetherAndWidget();
-    }
+    updateTogetherAndWidget();
   },
   refreshCoupleHub: async () => {
     const st = get();
@@ -1050,6 +1096,7 @@ export const useAppStore = create<AppState>((set, get) => ({
               moodExpiresAt: m.expiresAt ?? '',
             },
           }));
+          updateTogetherAndWidget();
         }
       } catch { }
       return;
@@ -1095,7 +1142,10 @@ export const useAppStore = create<AppState>((set, get) => ({
     if (rawData.startsWith('countdowns_updated:')) {
       if (state.authAccessToken && state.serverBaseUrl) {
         apiListCountdowns(state.serverBaseUrl, state.authAccessToken)
-          .then((countdowns) => set({ countdowns }))
+          .then((countdowns) => {
+            set({ countdowns });
+            updateTogetherAndWidget();
+          })
           .catch(() => { });
       }
       return;
@@ -1103,7 +1153,10 @@ export const useAppStore = create<AppState>((set, get) => ({
     if (rawData.startsWith('checklist_updated:')) {
       if (state.authAccessToken && state.serverBaseUrl) {
         apiListChecklist(state.serverBaseUrl, state.authAccessToken)
-          .then((checklist) => set({ checklist }))
+          .then((checklist) => {
+            set({ checklist });
+            updateTogetherAndWidget();
+          })
           .catch(() => { });
       }
       return;
@@ -1236,6 +1289,7 @@ export const useAppStore = create<AppState>((set, get) => ({
           getDatabase()
             .then((db) => insertPartnerMessage(db as unknown as SqliteExecutor, msg))
             .catch(() => { });
+          updateTogetherAndWidget();
           const senderName = get().partner.name || (isFa ? 'همسفر' : 'Partner');
           notifyIfNotQuiet(senderName, msg.text);
         }
@@ -1616,35 +1670,41 @@ export const useAppStore = create<AppState>((set, get) => ({
       }
     }
 
-    // 2. Fetch incoming partner messages
+    // 2. Fetch pair messages (both self and partner) in true chronological order
     try {
       const serverMsgs = await apiListMessages(baseUrl, token);
       if (serverMsgs.length > 0) {
         const existingIds = new Set(get().partnerMessages.map((m) => m.id));
-        const incoming = serverMsgs.filter(
-          (m) => m.senderId !== state.authUserId && !existingIds.has(m.id),
-        );
+        const incoming = serverMsgs.filter((m) => !existingIds.has(m.id));
         if (incoming.length > 0) {
-          const mapped: PartnerMessage[] = incoming.map((m) => ({
-            id: m.id,
-            sender: 'partner',
-            kind: 'text',
-            text: m.text,
-            timestamp: m.createdAt,
-            synced: true,
-          }));
+          const mapped: PartnerMessage[] = incoming
+            .map((m): PartnerMessage => ({
+              id: m.id,
+              sender: m.senderId === state.authUserId ? 'self' : 'partner',
+              kind: 'text',
+              text: m.text,
+              timestamp: m.createdAt,
+              synced: true,
+            }))
+            .sort((a, b) => (Date.parse(a.timestamp) || 0) - (Date.parse(b.timestamp) || 0));
+          const partnerNew = mapped.filter((m) => m.sender === 'partner');
           set((s) => ({
-            partnerMessages: [...s.partnerMessages, ...mapped],
-            unreadChatCount: s.unreadChatCount + mapped.length,
+            partnerMessages: [...s.partnerMessages, ...mapped].sort(
+              (a, b) => (Date.parse(a.timestamp) || 0) - (Date.parse(b.timestamp) || 0),
+            ),
+            unreadChatCount: s.unreadChatCount + partnerNew.length,
           }));
           for (const msg of mapped) {
             getDatabase()
               .then((db) => insertPartnerMessage(db as unknown as SqliteExecutor, msg))
               .catch(() => { });
           }
-          const latest = mapped[mapped.length - 1];
-          const senderName = get().partner.name || (isFa ? 'همسفر' : 'Partner');
-          notifyIfNotQuiet(senderName, latest.text);
+          if (partnerNew.length > 0) {
+            const latest = partnerNew[partnerNew.length - 1];
+            const senderName = get().partner.name || (isFa ? 'همسفر' : 'Partner');
+            notifyIfNotQuiet(senderName, latest.text);
+          }
+          updateTogetherAndWidget();
         }
       }
     } catch {

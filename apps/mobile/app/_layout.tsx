@@ -290,6 +290,10 @@ function RootNavigator() {
           <Stack.Screen name="smart-offline" />
           <Stack.Screen name="diagnostics" />
           <Stack.Screen name="couple" />
+          <Stack.Screen name="hub/note" />
+          <Stack.Screen name="hub/countdowns" />
+          <Stack.Screen name="hub/checklist" />
+          <Stack.Screen name="hub/mood" />
           <Stack.Screen name="privacy" />
         </Stack>
       )}

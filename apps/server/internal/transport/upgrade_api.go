@@ -557,18 +557,41 @@ func (s *Server) handlePoke(w http.ResponseWriter, r *http.Request, uid string) 
 	writeJSON(w, http.StatusOK, map[string]any{"status": "sent", "createdAt": now})
 }
 
+func normalizeNoteFont(v string) string {
+	switch strings.ToLower(strings.TrimSpace(v)) {
+	case "love", "serif", "mono", "modern":
+		return strings.ToLower(strings.TrimSpace(v))
+	default:
+		return "modern"
+	}
+}
+
+func normalizeNoteColor(v string) string {
+	switch strings.ToLower(strings.TrimSpace(v)) {
+	case "rose", "gold", "mint", "ocean", "berry", "cream":
+		return strings.ToLower(strings.TrimSpace(v))
+	default:
+		return "rose"
+	}
+}
+
 func (s *Server) handleGetStickyNote(w http.ResponseWriter, r *http.Request, uid string) {
 	pairID, err := s.getUserPairID(uid)
 	if err != nil {
 		writeJSON(w, http.StatusForbidden, map[string]string{"error": "not paired"})
 		return
 	}
-	var text, updatedBy, updatedAt string
-	_ = s.DB.QueryRow(`SELECT text, updated_by, updated_at FROM pair_notes WHERE pair_id = ?`, pairID).Scan(&text, &updatedBy, &updatedAt)
+	var text, updatedBy, updatedAt, fontStyle, themeColor string
+	_ = s.DB.QueryRow(
+		`SELECT text, updated_by, updated_at, COALESCE(NULLIF(font_style, ''), 'modern'), COALESCE(NULLIF(theme_color, ''), 'rose') FROM pair_notes WHERE pair_id = ?`,
+		pairID,
+	).Scan(&text, &updatedBy, &updatedAt, &fontStyle, &themeColor)
 	writeJSON(w, http.StatusOK, map[string]any{
-		"text":      text,
-		"updatedBy": updatedBy,
-		"updatedAt": updatedAt,
+		"text":       text,
+		"updatedBy":  updatedBy,
+		"updatedAt":  updatedAt,
+		"fontStyle":  normalizeNoteFont(fontStyle),
+		"themeColor": normalizeNoteColor(themeColor),
 	})
 }
 
@@ -579,7 +602,9 @@ func (s *Server) handlePutStickyNote(w http.ResponseWriter, r *http.Request, uid
 		return
 	}
 	var req struct {
-		Text string `json:"text"`
+		Text       string `json:"text"`
+		FontStyle  string `json:"fontStyle"`
+		ThemeColor string `json:"themeColor"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid payload"})
@@ -589,26 +614,39 @@ func (s *Server) handlePutStickyNote(w http.ResponseWriter, r *http.Request, uid
 	if len(text) > 280 {
 		text = text[:280]
 	}
+	fontStyle := normalizeNoteFont(req.FontStyle)
+	themeColor := normalizeNoteColor(req.ThemeColor)
 	now := time.Now().UTC().Format(time.RFC3339)
 	if _, err := s.DB.Exec(
-		`INSERT INTO pair_notes (pair_id, text, updated_by, updated_at) VALUES (?, ?, ?, ?)
-		 ON CONFLICT(pair_id) DO UPDATE SET text = excluded.text, updated_by = excluded.updated_by, updated_at = excluded.updated_at`,
-		pairID, text, uid, now,
+		`INSERT INTO pair_notes (pair_id, text, updated_by, updated_at, font_style, theme_color) VALUES (?, ?, ?, ?, ?, ?)
+		 ON CONFLICT(pair_id) DO UPDATE SET text = excluded.text, updated_by = excluded.updated_by, updated_at = excluded.updated_at, font_style = excluded.font_style, theme_color = excluded.theme_color`,
+		pairID, text, uid, now, fontStyle, themeColor,
 	); err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "failed to save note"})
 		return
 	}
 	payload, _ := json.Marshal(map[string]any{
-		"text":      text,
-		"updatedBy": uid,
-		"updatedAt": now,
+		"text":       text,
+		"updatedBy":  uid,
+		"updatedAt":  now,
+		"fontStyle":  fontStyle,
+		"themeColor": themeColor,
 	})
 	s.Hub.Publish(pairID, "sticky_note:"+string(payload))
 	writeJSON(w, http.StatusOK, map[string]any{
-		"text":      text,
-		"updatedBy": uid,
-		"updatedAt": now,
+		"text":       text,
+		"updatedBy":  uid,
+		"updatedAt":  now,
+		"fontStyle":  fontStyle,
+		"themeColor": themeColor,
 	})
+}
+
+func normalizeRepeat(v string) string {
+	if strings.EqualFold(strings.TrimSpace(v), "yearly") {
+		return "yearly"
+	}
+	return "none"
 }
 
 func (s *Server) handleListCountdowns(w http.ResponseWriter, r *http.Request, uid string) {
@@ -617,7 +655,7 @@ func (s *Server) handleListCountdowns(w http.ResponseWriter, r *http.Request, ui
 		writeJSON(w, http.StatusForbidden, map[string]string{"error": "not paired"})
 		return
 	}
-	rows, err := s.DB.Query(`SELECT id, title, target_at, emoji, created_by, created_at FROM pair_countdowns WHERE pair_id = ? ORDER BY target_at ASC LIMIT 50`, pairID)
+	rows, err := s.DB.Query(`SELECT id, title, target_at, emoji, COALESCE(NULLIF(repeat, ''), 'none'), created_by, created_at FROM pair_countdowns WHERE pair_id = ? ORDER BY target_at ASC LIMIT 50`, pairID)
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "query failed"})
 		return
@@ -628,13 +666,15 @@ func (s *Server) handleListCountdowns(w http.ResponseWriter, r *http.Request, ui
 		Title     string `json:"title"`
 		TargetAt  string `json:"targetAt"`
 		Emoji     string `json:"emoji"`
+		Repeat    string `json:"repeat"`
 		CreatedBy string `json:"createdBy"`
 		CreatedAt string `json:"createdAt"`
 	}
 	out := []item{}
 	for rows.Next() {
 		var it item
-		if rows.Scan(&it.ID, &it.Title, &it.TargetAt, &it.Emoji, &it.CreatedBy, &it.CreatedAt) == nil {
+		if rows.Scan(&it.ID, &it.Title, &it.TargetAt, &it.Emoji, &it.Repeat, &it.CreatedBy, &it.CreatedAt) == nil {
+			it.Repeat = normalizeRepeat(it.Repeat)
 			out = append(out, it)
 		}
 	}
@@ -651,6 +691,7 @@ func (s *Server) handleCreateCountdown(w http.ResponseWriter, r *http.Request, u
 		Title    string `json:"title"`
 		TargetAt string `json:"targetAt"`
 		Emoji    string `json:"emoji"`
+		Repeat   string `json:"repeat"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid payload"})
@@ -669,12 +710,13 @@ func (s *Server) handleCreateCountdown(w http.ResponseWriter, r *http.Request, u
 	if emoji == "" {
 		emoji = "✨"
 	}
+	repeat := normalizeRepeat(req.Repeat)
 	id := randomID("cd")
 	now := time.Now().UTC().Format(time.RFC3339)
 	targetISO := target.Format(time.RFC3339)
 	if _, err := s.DB.Exec(
-		`INSERT INTO pair_countdowns (id, pair_id, title, target_at, emoji, created_by, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)`,
-		id, pairID, title, targetISO, emoji, uid, now,
+		`INSERT INTO pair_countdowns (id, pair_id, title, target_at, emoji, repeat, created_by, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+		id, pairID, title, targetISO, emoji, repeat, uid, now,
 	); err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "create failed"})
 		return
@@ -685,6 +727,7 @@ func (s *Server) handleCreateCountdown(w http.ResponseWriter, r *http.Request, u
 		"title":     title,
 		"targetAt":  targetISO,
 		"emoji":     emoji,
+		"repeat":    repeat,
 		"createdBy": uid,
 		"createdAt": now,
 	})
@@ -979,51 +1022,164 @@ var publicShareTmpl = template.Must(template.New("public_share").Parse(`<!doctyp
 <html lang="en">
 <head>
 <meta charset="utf-8" />
-<meta name="viewport" content="width=device-width,initial-scale=1" />
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1" />
 <meta name="robots" content="noindex,nofollow,noarchive" />
 <meta name="referrer" content="no-referrer" />
-<title>Beside — Live Location Share</title>
+<title>Beside — {{if .Active}}{{.Name}} · Live Map{{else}}Link Unavailable{{end}}</title>
+{{if and .Active .HasLocation (not .Paused)}}
+<link rel="stylesheet" href="https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.css" />
+<script src="https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.js"></script>
+{{end}}
 <style>
-:root{color-scheme:dark}
-body{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;padding:20px;font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;background:radial-gradient(circle at top,#2B2240 0%,#16131F 60%);color:#F6F2F4}
-.card{width:100%;max-width:440px;background:rgba(36,32,50,.92);border:1px solid #3E3754;border-radius:24px;padding:26px;box-shadow:0 24px 60px rgba(0,0,0,.45)}
-.badge{display:inline-flex;align-items:center;gap:6px;padding:5px 11px;border-radius:999px;font-size:12px;font-weight:700;background:rgba(240,138,157,.16);color:#F08A9D;border:1px solid rgba(240,138,157,.3)}
-.badge.ok{background:rgba(114,214,176,.14);color:#72D6B0;border-color:rgba(114,214,176,.3)}
-h1{font-size:24px;margin:14px 0 4px}
-p{color:#B9AFC2;font-size:14px;line-height:1.5;margin:6px 0}
-.meta{margin-top:18px;padding:14px 16px;border-radius:16px;background:#16131F;border:1px solid #3E3754;font-size:13px;display:grid;gap:8px}
-.row{display:flex;justify-content:space-between;gap:12px}
-.lbl{color:#8A7E96}
-.val{color:#F6F2F4;font-weight:600;text-align:right;font-variant-numeric:tabular-nums}
-.btn{display:block;text-align:center;margin-top:18px;padding:13px 16px;border-radius:14px;background:linear-gradient(135deg,#F08A9D,#D96880);color:#121016;font-weight:800;text-decoration:none}
-.foot{margin-top:16px;font-size:11px;color:#8A7E96;text-align:center}
+:root{color-scheme:dark;--bg:#16131F;--surface:#242032;--border:#3E3754;--rose:#F08A9D;--mint:#72D6B0;--text:#F6F2F4;--sub:#B9AFC2;--muted:#8A7E96}
+*{box-sizing:border-box}
+html,body{margin:0;height:100%;background:var(--bg);color:var(--text);font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif}
+.empty-shell{min-height:100vh;display:flex;align-items:center;justify-content:center;padding:20px;background:radial-gradient(circle at top,#2B2240 0%,var(--bg) 60%)}
+.card{width:100%;max-width:440px;background:rgba(36,32,50,.94);border:1px solid var(--border);border-radius:24px;padding:26px;box-shadow:0 24px 60px rgba(0,0,0,.45)}
+#map{position:fixed;inset:0;width:100%;height:100%;background:#191524}
+.top-pill{position:fixed;top:16px;left:16px;right:16px;max-width:420px;z-index:10;display:flex;align-items:center;justify-content:space-between;gap:10px;padding:10px 14px;border-radius:16px;background:rgba(24,20,34,.86);backdrop-filter:blur(14px);border:1px solid rgba(255,255,255,.1);box-shadow:0 12px 32px rgba(0,0,0,.36)}
+.brand{display:flex;align-items:center;gap:8px;font-weight:800;font-size:15px}
+.dot{width:8px;height:8px;border-radius:50%;background:var(--mint);box-shadow:0 0 0 4px rgba(114,214,176,.22)}
+.badge{display:inline-flex;align-items:center;gap:6px;padding:4px 10px;border-radius:999px;font-size:11.5px;font-weight:700;background:rgba(240,138,157,.16);color:var(--rose);border:1px solid rgba(240,138,157,.35)}
+.badge.ok{background:rgba(114,214,176,.14);color:var(--mint);border-color:rgba(114,214,176,.32)}
+.sheet{position:fixed;left:16px;right:16px;bottom:16px;max-width:440px;z-index:10;margin:0 auto;padding:16px 18px;border-radius:22px;background:rgba(31,27,44,.92);backdrop-filter:blur(18px);border:1px solid rgba(255,255,255,.12);box-shadow:0 18px 48px rgba(0,0,0,.5)}
+.sheet-head{display:flex;align-items:center;gap:12px}
+.avatar{width:44px;height:44px;border-radius:50%;background:rgba(240,138,157,.2);border:2px solid var(--rose);display:grid;place-items:center;font-weight:800;font-size:17px;color:var(--rose);flex-shrink:0}
+.title{font-size:17px;font-weight:800;margin:0}
+.sub{font-size:12.5px;color:var(--sub);margin:2px 0 0}
+.meta{margin-top:12px;display:grid;grid-template-columns:1fr 1fr;gap:8px}
+.chip{background:rgba(22,19,31,.72);border:1px solid var(--border);border-radius:12px;padding:8px 10px}
+.chip .k{font-size:10.5px;color:var(--muted);display:block}
+.chip .v{font-size:12.5px;font-weight:700;color:var(--text);font-variant-numeric:tabular-nums}
+.actions{display:flex;gap:8px;margin-top:12px}
+.btn{flex:1;display:flex;align-items:center;justify-content:center;padding:11px 14px;border-radius:13px;background:linear-gradient(135deg,#F08A9D,#D96880);color:#121016;font-weight:800;font-size:13px;text-decoration:none;border:none;cursor:pointer}
+.btn-sec{background:rgba(62,55,84,.72);color:var(--text);border:1px solid var(--border)}
+.marker-wrap{position:relative;width:54px;height:54px;display:grid;place-items:center}
+.marker-pulse{position:absolute;inset:0;border-radius:50%;background:rgba(240,138,157,.28);animation:pulse 2.2s ease-out infinite}
+.marker-core{position:relative;width:38px;height:38px;border-radius:50%;background:#242032;border:3px solid #F08A9D;color:#F08A9D;display:grid;place-items:center;font-weight:800;font-size:15px;box-shadow:0 6px 20px rgba(0,0,0,.45)}
+@keyframes pulse{0%{transform:scale(.68);opacity:.9}100%{transform:scale(1.55);opacity:0}}
+.foot{margin-top:10px;font-size:11px;color:var(--muted);text-align:center}
 </style>
 </head>
 <body>
-<div class="card">
-  {{if .Active}}
+{{if and .Active .HasLocation (not .Paused)}}
+  <div id="map"></div>
+  <div class="top-pill">
+    <div class="brand"><span class="dot"></span>Beside</div>
     <span class="badge ok">{{if .IsApprox}}Approximate area{{else}}Live share{{end}}</span>
-    <h1>{{.Name}}</h1>
-    <p>{{if .Paused}}Location sharing is currently paused by {{.Name}}.{{else if .HasLocation}}Shared temporarily with Beside. Only the latest location is visible here.{{else}}No recent location fix is available yet.{{end}}</p>
-    <div class="meta">
-      <div class="row"><span class="lbl">Link expires</span><span class="val">{{.ExpiresAt}}</span></div>
-      {{if and .HasLocation (not .Paused)}}
-        <div class="row"><span class="lbl">Recorded</span><span class="val">{{.RecordedAt}}</span></div>
-        <div class="row"><span class="lbl">Area</span><span class="val">{{.CoordText}}</span></div>
-        <div class="row"><span class="lbl">Precision</span><span class="val">{{.PrecisionText}}</span></div>
-      {{end}}
+  </div>
+  <div class="sheet">
+    <div class="sheet-head">
+      <div class="avatar">{{.Initial}}</div>
+      <div style="flex:1;min-width:0">
+        <p class="title">{{.Name}}</p>
+        <p class="sub">{{if .IsApprox}}Shared area bubble · exact pin hidden{{else}}Temporary live location share{{end}}</p>
+      </div>
     </div>
-    {{if and .HasLocation (not .Paused)}}
-      <a class="btn" href="{{.MapURL}}" target="_blank" rel="noopener noreferrer">Open on Map</a>
-    {{end}}
+    <div class="meta">
+      <div class="chip"><span class="k">Recorded</span><span class="v">{{.RecordedAt}}</span></div>
+      <div class="chip"><span class="k">Link expires</span><span class="v">{{.ExpiresAt}}</span></div>
+      <div class="chip"><span class="k">Precision</span><span class="v">{{.PrecisionText}}</span></div>
+      <div class="chip"><span class="k">Coordinates</span><span class="v">{{.CoordText}}</span></div>
+    </div>
+    <div class="actions">
+      <button type="button" class="btn btn-sec" id="recenterBtn">Center Map</button>
+      <a class="btn" href="{{.MapURL}}" target="_blank" rel="noopener noreferrer">Open in Maps</a>
+    </div>
     <div class="foot">Beside private temporary link · No history shared</div>
-  {{else}}
-    <span class="badge">Link unavailable</span>
-    <h1>This share link has ended</h1>
-    <p>It may have expired or been revoked by the owner.</p>
-    <div class="foot">Beside · Private location sharing</div>
-  {{end}}
-</div>
+  </div>
+  <script>
+    (function(){
+      var lat = {{.Lat}};
+      var lon = {{.Lon}};
+      var radiusM = {{.RadiusM}};
+      var isApprox = {{if .IsApprox}}true{{else}}false{{end}};
+      var zoom = isApprox ? 13 : 15;
+
+      function circleGeoJSON(lng, lt, meters, steps){
+        var pts = [];
+        var dLat = meters / 111320;
+        var dLon = dLat / Math.max(0.1, Math.cos(lt * Math.PI / 180));
+        for (var i = 0; i <= steps; i++){
+          var a = (i / steps) * Math.PI * 2;
+          pts.push([lng + Math.cos(a) * dLon, lt + Math.sin(a) * dLat]);
+        }
+        return { type:'Feature', geometry:{ type:'Polygon', coordinates:[pts] }, properties:{} };
+      }
+
+      function harmonizeStyle(base){
+        var land='#1B1726', water='#1A314C', park='#1D3532', bldg='#292439', roadMajor='#664053', roadMinor='#312B42', casing='#16131F', lbl='#DCD5E0';
+        var layers = (base.layers || []).map(function(l){
+          var id = (l.id || '').toLowerCase();
+          var p = l.paint ? Object.assign({}, l.paint) : null;
+          if (!p) return l;
+          if (l.type === 'background' && 'background-color' in p) p['background-color'] = land;
+          else if ((id.includes('water') || id.includes('ocean') || id.includes('river')) && l.type === 'fill') p['fill-color'] = water;
+          else if ((id.includes('park') || id.includes('grass') || id.includes('wood') || id.includes('forest') || id.includes('green')) && l.type === 'fill') p['fill-color'] = park;
+          else if (id.includes('building') && l.type === 'fill') p['fill-color'] = bldg;
+          else if (l.type === 'line' && 'line-color' in p){
+            if (id.includes('motorway') || id.includes('trunk') || id.includes('primary')) p['line-color'] = id.includes('casing') ? casing : roadMajor;
+            else if (id.includes('road') || id.includes('street') || id.includes('secondary') || id.includes('tertiary') || id.includes('minor') || id.includes('service')) p['line-color'] = id.includes('casing') ? casing : roadMinor;
+            else if (id.includes('water')) p['line-color'] = water;
+          } else if (l.type === 'symbol'){
+            if ('text-color' in p) p['text-color'] = lbl;
+            if ('text-halo-color' in p) p['text-halo-color'] = casing;
+          }
+          return Object.assign({}, l, { paint: p });
+        });
+        return Object.assign({}, base, { layers: layers });
+      }
+
+      fetch('https://tiles.openfreemap.org/styles/liberty')
+        .then(function(r){ return r.json(); })
+        .then(function(style){ initMap(harmonizeStyle(style)); })
+        .catch(function(){ initMap('https://tiles.openfreemap.org/styles/liberty'); });
+
+      function initMap(style){
+        if (!window.maplibregl) return;
+        var map = new maplibregl.Map({
+          container: 'map',
+          style: style,
+          center: [lon, lat],
+          zoom: zoom,
+          attributionControl: false
+        });
+        map.addControl(new maplibregl.NavigationControl({ showCompass: false }), 'top-right');
+        map.on('load', function(){
+          map.addSource('area', { type:'geojson', data: circleGeoJSON(lon, lat, Math.max(radiusM, 40), 64) });
+          map.addLayer({ id:'area-fill', type:'fill', source:'area', paint:{ 'fill-color': isApprox ? '#8DBAE8' : '#F08A9D', 'fill-opacity': isApprox ? 0.16 : 0.18 }});
+          map.addLayer({ id:'area-line', type:'line', source:'area', paint:{ 'line-color': isApprox ? '#8DBAE8' : '#F08A9D', 'line-width': 2, 'line-opacity': 0.72 }});
+        });
+        var el = document.createElement('div');
+        el.className = 'marker-wrap';
+        el.innerHTML = '<div class="marker-pulse"></div><div class="marker-core">{{.Initial}}</div>';
+        new maplibregl.Marker({ element: el }).setLngLat([lon, lat]).addTo(map);
+        document.getElementById('recenterBtn').addEventListener('click', function(){
+          map.flyTo({ center:[lon, lat], zoom: zoom, duration: 600 });
+        });
+      }
+    })();
+  </script>
+{{else if .Active}}
+  <div class="empty-shell">
+    <div class="card">
+      <span class="badge ok">Temporary link</span>
+      <h1 style="font-size:24px;margin:14px 0 6px">{{.Name}}</h1>
+      <p style="color:var(--sub);font-size:14px;line-height:1.55">{{if .Paused}}Location sharing is currently paused by {{.Name}}.{{else}}No recent location fix is available yet.{{end}}</p>
+      <div class="chip" style="margin-top:16px"><span class="k">Link expires</span><span class="v">{{.ExpiresAt}}</span></div>
+      <div class="foot" style="margin-top:16px">Beside private temporary link · No history shared</div>
+    </div>
+  </div>
+{{else}}
+  <div class="empty-shell">
+    <div class="card">
+      <span class="badge">Link unavailable</span>
+      <h1 style="font-size:24px;margin:14px 0 6px">This share link has ended</h1>
+      <p style="color:var(--sub);font-size:14px;line-height:1.55">It may have expired or been revoked by the owner.</p>
+      <div class="foot" style="margin-top:16px">Beside · Private location sharing</div>
+    </div>
+  </div>
+{{end}}
 </body>
 </html>`))
 
@@ -1094,12 +1250,27 @@ func (s *Server) handlePublicShareView(w http.ResponseWriter, r *http.Request) {
 	if isApprox {
 		mapURL = fmt.Sprintf("https://www.openstreetmap.org/#map=13/%.4f/%.4f", lat, lon)
 	}
+	initial := "B"
+	if runes := []rune(strings.TrimSpace(name)); len(runes) > 0 {
+		initial = strings.ToUpper(string(runes[0]))
+	}
+	circleRadiusM := acc
+	if isApprox {
+		circleRadiusM = float64(radiusM)
+	}
+	if circleRadiusM < 25 {
+		circleRadiusM = 25
+	}
 	_ = publicShareTmpl.Execute(w, map[string]any{
 		"Active":        true,
 		"Name":          name,
+		"Initial":       initial,
 		"Paused":        paused,
 		"IsApprox":      isApprox,
 		"HasLocation":   hasLoc,
+		"Lat":           lat,
+		"Lon":           lon,
+		"RadiusM":       circleRadiusM,
 		"ExpiresAt":     exp.Format("2006-01-02 15:04 UTC"),
 		"RecordedAt":    recDisplay,
 		"CoordText":     fmt.Sprintf("%.4f, %.4f", lat, lon),

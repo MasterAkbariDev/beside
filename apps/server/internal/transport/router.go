@@ -658,12 +658,19 @@ func (s *Server) handleUpdateStatus(w http.ResponseWriter, r *http.Request, uid 
 		s.maybeEmitLowBattery(pairID, uid, *req.BatteryPercent, chg == 1)
 	} else {
 		if _, err := s.DB.Exec(
-			`UPDATE users SET tracking_status = ?, movement_status = COALESCE(NULLIF(?, ''), movement_status), last_seen_at = ? WHERE id = ?`,
-			ts, moveStatus, nowStr, uid,
+			`UPDATE users SET tracking_status = ?, movement_status = COALESCE(NULLIF(?, ''), movement_status), is_phone_active = CASE WHEN ? >= 0 THEN ? ELSE is_phone_active END, last_phone_activity_at = COALESCE(NULLIF(?, ''), last_phone_activity_at), is_likely_sleeping = CASE WHEN ? >= 0 THEN ? ELSE is_likely_sleeping END, sleep_started_at = CASE WHEN ? = 0 THEN '' ELSE COALESCE(NULLIF(?, ''), sleep_started_at) END, last_seen_at = ? WHERE id = ?`,
+			ts, moveStatus, phoneActInt, phoneActInt, req.LastPhoneActivityAt, sleepInt, sleepInt, sleepInt, sleepStarted, nowStr, uid,
 		); err != nil {
 			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "failed to update status"})
 			return
 		}
+	}
+	if sleepInt == 0 {
+		// Close any stale ongoing sleep session whenever the user is confirmed awake again.
+		_, _ = s.DB.Exec(
+			`UPDATE sleep_sessions SET is_ongoing = 0, wake_at = CASE WHEN COALESCE(wake_at, '') = '' THEN ? ELSE wake_at END, updated_at = ? WHERE user_id = ? AND is_ongoing = 1`,
+			nowStr, nowStr, uid,
+		)
 	}
 	if pairErr == nil {
 		statusEvent := map[string]any{

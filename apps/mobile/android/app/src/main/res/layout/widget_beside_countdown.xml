@@ -1,0 +1,116 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 7. Beside Countdown / Calendar Widget (3x2) — Tear-off calendar badge + Yearly pill -->
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/cd_widget_root"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:background="@drawable/bg_note_gold"
+    android:gravity="center_vertical"
+    android:orientation="horizontal"
+    android:padding="13dp">
+
+    <!-- Calendar Tear-off Tile -->
+    <LinearLayout
+        android:layout_width="68dp"
+        android:layout_height="76dp"
+        android:background="@drawable/bg_widget_cal_tile"
+        android:orientation="vertical">
+
+        <TextView
+            android:id="@+id/cd_widget_month"
+            android:layout_width="match_parent"
+            android:layout_height="21dp"
+            android:background="@drawable/bg_widget_cal_header"
+            android:gravity="center"
+            android:letterSpacing="0.08"
+            android:text="SOON"
+            android:textColor="#FF1B1726"
+            android:textSize="10sp"
+            android:textStyle="bold" />
+
+        <TextView
+            android:id="@+id/cd_widget_days"
+            android:layout_width="match_parent"
+            android:layout_height="0dp"
+            android:layout_weight="1"
+            android:gravity="center"
+            android:text="—"
+            android:textColor="#FFFFF4DC"
+            android:textSize="26sp"
+            android:textStyle="bold" />
+
+        <TextView
+            android:id="@+id/cd_widget_days_lbl"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginBottom="4dp"
+            android:gravity="center"
+            android:text="DAYS"
+            android:textColor="#FFF0C987"
+            android:textSize="8.5sp"
+            android:textStyle="bold" />
+    </LinearLayout>
+
+    <!-- Details -->
+    <LinearLayout
+        android:layout_width="0dp"
+        android:layout_height="wrap_content"
+        android:layout_marginStart="13dp"
+        android:layout_weight="1"
+        android:orientation="vertical">
+
+        <TextView
+            android:id="@+id/cd_widget_title"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:ellipsize="end"
+            android:maxLines="2"
+            android:text="✨ Add a countdown"
+            android:textColor="#FFFFF4DC"
+            android:textSize="14.5sp"
+            android:textStyle="bold" />
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="4dp"
+            android:gravity="center_vertical"
+            android:orientation="horizontal">
+
+            <TextView
+                android:id="@+id/cd_widget_date"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="Tap to plan"
+                android:textColor="#FFF0C987"
+                android:textSize="11sp" />
+
+            <TextView
+                android:id="@+id/cd_widget_yearly"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginStart="6dp"
+                android:background="@drawable/bg_widget_yearly_pill"
+                android:paddingHorizontal="6dp"
+                android:paddingVertical="1dp"
+                android:text="↻ Yearly"
+                android:textColor="#FFF0C987"
+                android:textSize="9.5sp"
+                android:textStyle="bold"
+                android:visibility="gone" />
+        </LinearLayout>
+
+        <TextView
+            android:id="@+id/cd_widget_next"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="6dp"
+            android:ellipsize="end"
+            android:maxLines="1"
+            android:text=""
+            android:textColor="#FFD9C8A9"
+            android:textSize="10.5sp"
+            android:visibility="gone" />
+    </LinearLayout>
+
+</LinearLayout>

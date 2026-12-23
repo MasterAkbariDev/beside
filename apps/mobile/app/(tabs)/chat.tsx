@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { useFocusEffect } from 'expo-router';
+import { useFocusEffect, useRouter } from 'expo-router';
 import {
   FlatList,
   Keyboard,
@@ -20,9 +20,12 @@ import {
   Clock,
   Heart,
   MapPin,
+  PauseCircle,
   Reply,
   Search,
   Send,
+  ShieldAlert,
+  Sparkles,
   X,
 } from 'lucide-react-native';
 import { useTheme } from '../../src/theme/ThemeProvider';
@@ -30,6 +33,7 @@ import { useAppStore } from '../../src/stores/useAppStore';
 import { formatCompactTime } from '../../src/utils/format';
 import { useNow } from '../../src/hooks/useNow';
 import { shouldHideQuickCheckIns } from '../../src/features/chat/quickBarVisibility';
+import { translateTogetherState } from '../../src/features/geofencing/togetherPresence';
 import { SnappyPressable } from '../../src/components/SnappyPressable';
 import { UserAvatar } from '../../src/components/UserAvatar';
 import {
@@ -41,40 +45,52 @@ import {
   getTranslations,
   localizeSystemEventText,
 } from '../../src/i18n/translations';
-import { PartnerMessage } from '../../src/types/domain';
-
-const QUICK_NOTES = [
-  'Thinking of you',
-  "I'm on my way",
-  'Safe & sound',
-  "I've arrived",
-];
+import { PairAlert, PartnerMessage } from '../../src/types/domain';
 
 const REACTION_EMOJIS = ['❤️', '😘', '👍', '✨'];
 
-type ChatFilterKind = 'all' | 'text' | 'check_in' | 'system';
+type ChatFilterKind = 'all' | 'text' | 'check_in' | 'places' | 'events';
 
-function getDayLabel(iso: string): string {
-  const d = new Date(iso);
-  const now = new Date();
-  if (d.toDateString() === now.toDateString()) return 'Today';
-  const yest = new Date(now);
-  yest.setDate(now.getDate() - 1);
-  if (d.toDateString() === yest.toDateString()) return 'Yesterday';
-  return d.toLocaleDateString();
+interface UnifiedEntry {
+  id: string;
+  source: 'message' | 'alert';
+  kind: 'text' | 'check_in' | 'places' | 'events';
+  sender: 'self' | 'partner' | 'system';
+  title?: string;
+  text: string;
+  timestamp: string;
+  synced?: boolean;
+  alertCategory?: PairAlert['category'];
+  severity?: PairAlert['severity'];
+  originalMsg?: PartnerMessage;
 }
 
 interface ChatRowItem {
   key: string;
   dayHeader?: string;
-  msg: PartnerMessage;
+  entry: UnifiedEntry;
+}
+
+function getDayLabel(iso: string, isRtl: boolean): string {
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return isRtl ? 'امروز' : 'Today';
+  const now = new Date();
+  if (d.toDateString() === now.toDateString()) return isRtl ? 'امروز' : 'Today';
+  const yest = new Date(now);
+  yest.setDate(now.getDate() - 1);
+  if (d.toDateString() === yest.toDateString()) return isRtl ? 'دیروز' : 'Yesterday';
+  return d.toLocaleDateString(isRtl ? 'fa-IR' : 'en-US', { month: 'short', day: 'numeric' });
 }
 
 export default function ChatTabScreen() {
   const insets = useSafeAreaInsets();
+  const router = useRouter();
   const { theme } = useTheme();
   const partner = useAppStore((s) => s.partner);
   const partnerMessages = useAppStore((s) => s.partnerMessages);
+  const alerts = useAppStore((s) => s.alerts);
+  const togetherState = useAppStore((s) => s.togetherState);
+  const togetherDistanceMeters = useAppStore((s) => s.togetherDistanceMeters);
   const sendPartnerMessage = useAppStore((s) => s.sendPartnerMessage);
   const markChatRead = useAppStore((s) => s.markChatRead);
   const language = useAppStore((s) => s.language);
@@ -105,6 +121,7 @@ export default function ChatTabScreen() {
     }, [markChatRead]),
   );
 
+  // Quick check-in bar MUST hide ONLY when composer is focused AND keyboard is visible.
   const hideQuickCheckIns = shouldHideQuickCheckIns(composerFocused, keyboardVisible);
 
   const [draft, setDraft] = useState('');
@@ -115,48 +132,104 @@ export default function ChatTabScreen() {
   const [dateModalOpen, setDateModalOpen] = useState(false);
   const [reactionsByMsgId, setReactionsByMsgId] = useState<Record<string, string[]>>({});
   const [activeActionMsgId, setActiveActionMsgId] = useState<string | null>(null);
-  const [replyTarget, setReplyTarget] = useState<PartnerMessage | null>(null);
+  const [replyTarget, setReplyTarget] = useState<UnifiedEntry | null>(null);
+
+  // Merge chat messages + partner/place/battery/status/nudge alerts into one rich timeline.
+  const allEntries = useMemo<UnifiedEntry[]>(() => {
+    const out: UnifiedEntry[] = [];
+    const seenCheckInSignatures = new Set<string>();
+
+    for (const m of partnerMessages) {
+      const kind: UnifiedEntry['kind'] =
+        m.sender === 'system' || m.kind === 'system'
+          ? 'events'
+          : m.kind === 'check_in'
+            ? 'check_in'
+            : 'text';
+      if (kind === 'check_in') {
+        seenCheckInSignatures.add(m.text.trim().toLowerCase());
+      }
+      out.push({
+        id: m.id,
+        source: 'message',
+        kind,
+        sender: m.sender,
+        text: m.text,
+        timestamp: m.timestamp,
+        synced: m.synced,
+        originalMsg: m,
+      });
+    }
+
+    for (const a of alerts) {
+      // Avoid duplicating quick check-ins already shown as chat cards
+      const titleLower = (a.title || '').toLowerCase();
+      if (a.category === 'check_in' && titleLower.startsWith('you sent:')) {
+        const core = titleLower.replace('you sent:', '').trim();
+        if (seenCheckInSignatures.has(core)) continue;
+      }
+      const kind: UnifiedEntry['kind'] =
+        a.category === 'geofence'
+          ? 'places'
+          : a.category === 'check_in'
+            ? 'check_in'
+            : 'events';
+      out.push({
+        id: `ev-${a.id}`,
+        source: 'alert',
+        kind,
+        sender: 'system',
+        title: a.title,
+        text: a.description || a.title,
+        timestamp: a.timestamp,
+        alertCategory: a.category,
+        severity: a.severity,
+      });
+    }
+
+    return out.sort((a, b) => (Date.parse(a.timestamp) || 0) - (Date.parse(b.timestamp) || 0));
+  }, [partnerMessages, alerts]);
+
+  const counts = useMemo(() => {
+    const c = { all: allEntries.length, text: 0, check_in: 0, places: 0, events: 0 };
+    for (const e of allEntries) c[e.kind] += 1;
+    return c;
+  }, [allEntries]);
 
   const availableDateKeys = useMemo(() => {
     const keys = new Set<string>();
-    for (const msg of partnerMessages) {
-      keys.add(toDateKey(new Date(msg.timestamp)));
+    for (const e of allEntries) {
+      const d = new Date(e.timestamp);
+      if (!Number.isNaN(d.getTime())) keys.add(toDateKey(d));
     }
     return keys;
-  }, [partnerMessages]);
+  }, [allEntries]);
 
   const filteredRows = useMemo<ChatRowItem[]>(() => {
     const q = searchQuery.trim().toLowerCase();
-    const source = partnerMessages.filter((m) => {
-      if (q && !m.text.toLowerCase().includes(q)) return false;
-      if (selectedDateKey && toDateKey(new Date(m.timestamp)) !== selectedDateKey) {
-        return false;
+    const source = allEntries.filter((e) => {
+      if (q && !`${e.title ?? ''} ${e.text}`.toLowerCase().includes(q)) return false;
+      if (selectedDateKey) {
+        const d = new Date(e.timestamp);
+        if (Number.isNaN(d.getTime()) || toDateKey(d) !== selectedDateKey) return false;
       }
-      if (filterKind !== 'all') {
-        const msgKind =
-          m.sender === 'system' || m.kind === 'system'
-            ? 'system'
-            : m.kind === 'check_in'
-              ? 'check_in'
-              : 'text';
-        if (msgKind !== filterKind) return false;
-      }
+      if (filterKind !== 'all' && e.kind !== filterKind) return false;
       return true;
     });
 
     const out: ChatRowItem[] = [];
     let lastDay = '';
-    for (const msg of source) {
-      const day = getDayLabel(msg.timestamp);
+    for (const entry of source) {
+      const day = getDayLabel(entry.timestamp, isRtl);
       out.push({
-        key: msg.id,
+        key: entry.id,
         dayHeader: day !== lastDay ? day : undefined,
-        msg,
+        entry,
       });
       lastDay = day;
     }
     return out;
-  }, [partnerMessages, searchQuery, selectedDateKey, filterKind]);
+  }, [allEntries, searchQuery, selectedDateKey, filterKind, isRtl]);
 
   const onSend = () => {
     if (!draft.trim()) return;
@@ -171,43 +244,106 @@ export default function ChatTabScreen() {
   const toggleReaction = (msgId: string, emoji: string) => {
     setReactionsByMsgId((prev) => {
       const cur = prev[msgId] ?? [];
-      const next = cur.includes(emoji)
-        ? cur.filter((e) => e !== emoji)
-        : [...cur, emoji];
+      const next = cur.includes(emoji) ? cur.filter((e) => e !== emoji) : [...cur, emoji];
       return { ...prev, [msgId]: next };
     });
     setActiveActionMsgId(null);
   };
 
-  const hasActiveFilters = Boolean(
-    searchQuery.trim() || selectedDateKey || filterKind !== 'all',
+  const hasActiveFilters = Boolean(searchQuery.trim() || selectedDateKey || filterKind !== 'all');
+  const moodActive = Boolean(
+    (partner.moodEmoji || partner.moodText) &&
+      (!partner.moodExpiresAt || Date.parse(partner.moodExpiresAt) > nowMs),
   );
 
+  const renderEventCard = (entry: UnifiedEntry) => {
+    const cat = entry.alertCategory;
+    const isPlace = entry.kind === 'places' || cat === 'geofence';
+    const isBattery = cat === 'battery' || entry.text.toLowerCase().includes('battery');
+    const isSafety = cat === 'safety';
+    const isPaused = (entry.title ?? '').toLowerCase().includes('paused') || (entry.title ?? '').includes('متوقف');
+
+    const icon = isBattery ? (
+      <BatteryWarning size={15} color={theme.colors.warning} />
+    ) : isSafety ? (
+      <ShieldAlert size={15} color={theme.colors.danger} />
+    ) : isPaused ? (
+      <PauseCircle size={15} color={theme.colors.warning} />
+    ) : isPlace ? (
+      <MapPin size={15} color={theme.colors.success} />
+    ) : (
+      <Sparkles size={14} color={theme.colors.champagne} />
+    );
+
+    const accent = isBattery || isPaused
+      ? theme.colors.warning
+      : isSafety
+        ? theme.colors.danger
+        : isPlace
+          ? theme.colors.success
+          : theme.colors.secondaryAccent;
+
+    return (
+      <View style={styles.eventWrap}>
+        <View
+          style={[
+            styles.eventCard,
+            {
+              backgroundColor: theme.colors.surface,
+              borderColor: theme.colors.border,
+              borderLeftColor: accent,
+            },
+          ]}
+        >
+          <View style={[styles.eventIconWell, { backgroundColor: theme.colors.elevatedSurface }]}>
+            {icon}
+          </View>
+          <View style={{ flex: 1, gap: 2 }}>
+            {entry.title ? (
+              <Text
+                style={{
+                  color: theme.colors.primaryText,
+                  fontSize: 13,
+                  fontFamily: fontForLang(language, 'semibold'),
+                  textAlign: isRtl ? 'right' : 'left',
+                }}
+              >
+                {localizeSystemEventText(entry.title, language)}
+              </Text>
+            ) : null}
+            <Text
+              style={{
+                color: theme.colors.secondaryText,
+                fontSize: 12,
+                lineHeight: 17,
+                textAlign: isRtl ? 'right' : 'left',
+              }}
+            >
+              {localizeSystemEventText(entry.text, language)}
+            </Text>
+          </View>
+          <Text style={{ color: theme.colors.muted, fontSize: 10.5, fontWeight: '600' }}>
+            {formatCompactTime(entry.timestamp, nowMs, language)}
+          </Text>
+        </View>
+      </View>
+    );
+  };
+
   const renderItem = ({ item }: { item: ChatRowItem }) => {
-    const { dayHeader, msg } = item;
-    const isSystem = msg.sender === 'system' || msg.kind === 'system';
-    const isCheckIn = msg.kind === 'check_in';
-    const isSelf = msg.sender === 'self';
-    const reactions = reactionsByMsgId[msg.id] ?? [];
-    const actionsOpen = activeActionMsgId === msg.id;
+    const { dayHeader, entry } = item;
+    const isSystem = entry.sender === 'system';
+    const isCheckIn = entry.kind === 'check_in';
+    const isSelf = entry.sender === 'self';
+    const reactions = reactionsByMsgId[entry.id] ?? [];
+    const actionsOpen = activeActionMsgId === entry.id;
 
     return (
       <View style={{ gap: 8, marginBottom: 10 }}>
         {dayHeader ? (
           <View style={styles.dayDividerWrap}>
-            <View
-              style={[
-                styles.dayPill,
-                { backgroundColor: theme.colors.elevatedSurface },
-              ]}
-            >
-              <Text
-                style={{
-                  color: theme.colors.secondaryText,
-                  fontSize: 11,
-                  fontWeight: '600',
-                }}
-              >
+            <View style={[styles.dayPill, { backgroundColor: theme.colors.elevatedSurface }]}>
+              <Text style={{ color: theme.colors.secondaryText, fontSize: 11, fontWeight: '700' }}>
                 {dayHeader}
               </Text>
             </View>
@@ -215,33 +351,11 @@ export default function ChatTabScreen() {
         ) : null}
 
         {isSystem ? (
-          <View style={styles.systemWrap}>
-            <View
-              style={[
-                styles.systemPill,
-                {
-                  backgroundColor: theme.colors.elevatedSurface,
-                  borderColor: theme.colors.border,
-                },
-              ]}
-            >
-              {msg.text.toLowerCase().includes('battery') ? (
-                <BatteryWarning size={13} color={theme.colors.warning} />
-              ) : (
-                <MapPin size={12} color={theme.colors.secondaryText} />
-              )}
-              <Text style={{ color: theme.colors.secondaryText, fontSize: 12 }}>
-                {localizeSystemEventText(msg.text, language)} •{' '}
-                {formatCompactTime(msg.timestamp, nowMs, language)}
-              </Text>
-            </View>
-          </View>
+          renderEventCard(entry)
         ) : (
           <View style={{ alignItems: isSelf ? 'flex-end' : 'flex-start', gap: 4 }}>
             <Pressable
-              onPress={() =>
-                setActiveActionMsgId((cur) => (cur === msg.id ? null : msg.id))
-              }
+              onPress={() => setActiveActionMsgId((cur) => (cur === entry.id ? null : entry.id))}
               style={[
                 isCheckIn ? styles.checkInCard : styles.bubble,
                 isCheckIn
@@ -251,9 +365,7 @@ export default function ChatTabScreen() {
                       borderRadius: theme.radii.card,
                     }
                   : {
-                      backgroundColor: isSelf
-                        ? theme.colors.primaryAccent
-                        : theme.colors.surface,
+                      backgroundColor: isSelf ? theme.colors.primaryAccent : theme.colors.surface,
                       borderColor: theme.colors.border,
                       borderWidth: isSelf ? 0 : 1,
                       borderRadius: theme.radii.card,
@@ -262,26 +374,15 @@ export default function ChatTabScreen() {
             >
               {isCheckIn ? (
                 <View style={styles.checkInTop}>
-                  <Heart
-                    size={13}
-                    color={theme.colors.partnerWarmth}
-                    fill={theme.colors.partnerWarmth}
-                  />
-                  <Text
-                    style={{
-                      color: theme.colors.partnerWarmth,
-                      fontSize: 11,
-                      fontWeight: '700',
-                    }}
-                  >
+                  <Heart size={13} color={theme.colors.partnerWarmth} fill={theme.colors.partnerWarmth} />
+                  <Text style={{ color: theme.colors.partnerWarmth, fontSize: 11, fontWeight: '800' }}>
                     {t.chat.checkInLabel}
                   </Text>
                 </View>
               ) : null}
               <Text
                 style={{
-                  color:
-                    isSelf && !isCheckIn ? '#121016' : theme.colors.primaryText,
+                  color: isSelf && !isCheckIn ? '#121016' : theme.colors.primaryText,
                   fontSize: 14,
                   fontWeight: isCheckIn || isSelf ? '600' : '400',
                   lineHeight: 20,
@@ -289,95 +390,49 @@ export default function ChatTabScreen() {
                   fontFamily: fontForLang(language, 'regular'),
                 }}
               >
-                {localizeSystemEventText(msg.text, language)}
+                {localizeSystemEventText(entry.text, language)}
               </Text>
               <View style={styles.metaRow}>
                 <Text
                   style={{
-                    color:
-                      isSelf && !isCheckIn
-                        ? 'rgba(18,16,22,0.72)'
-                        : theme.colors.secondaryText,
+                    color: isSelf && !isCheckIn ? 'rgba(18,16,22,0.72)' : theme.colors.secondaryText,
                     fontSize: 10,
                   }}
                 >
-                  {formatCompactTime(msg.timestamp, nowMs, language)}
+                  {formatCompactTime(entry.timestamp, nowMs, language)}
                 </Text>
                 {isSelf ? (
-                  msg.synced ? (
-                    <CheckCheck
-                      size={12}
-                      color={
-                        isCheckIn
-                          ? theme.colors.primaryAccent
-                          : 'rgba(18,16,22,0.75)'
-                      }
-                    />
+                  entry.synced ? (
+                    <CheckCheck size={12} color={isCheckIn ? theme.colors.primaryAccent : 'rgba(18,16,22,0.75)'} />
                   ) : (
-                    <Clock
-                      size={11}
-                      color={
-                        isCheckIn
-                          ? theme.colors.secondaryText
-                          : 'rgba(18,16,22,0.75)'
-                      }
-                    />
+                    <Clock size={11} color={isCheckIn ? theme.colors.secondaryText : 'rgba(18,16,22,0.75)'} />
                   )
                 ) : null}
               </View>
             </Pressable>
 
             {reactions.length > 0 ? (
-              <View
-                style={[
-                  styles.reactionBadge,
-                  {
-                    backgroundColor: theme.colors.elevatedSurface,
-                    borderColor: theme.colors.border,
-                  },
-                ]}
-              >
+              <View style={[styles.reactionBadge, { backgroundColor: theme.colors.elevatedSurface, borderColor: theme.colors.border }]}>
                 <Text style={{ fontSize: 12 }}>{reactions.join(' ')}</Text>
               </View>
             ) : null}
 
             {actionsOpen ? (
-              <View
-                style={[
-                  styles.reactionPicker,
-                  {
-                    backgroundColor: theme.colors.surface,
-                    borderColor: theme.colors.border,
-                  },
-                ]}
-              >
+              <View style={[styles.reactionPicker, { backgroundColor: theme.colors.surface, borderColor: theme.colors.border }]}>
                 {REACTION_EMOJIS.map((emoji) => (
-                  <SnappyPressable
-                    key={emoji}
-                    onPress={() => toggleReaction(msg.id, emoji)}
-                    style={styles.reactionBtn}
-                  >
+                  <SnappyPressable key={emoji} onPress={() => toggleReaction(entry.id, emoji)} style={styles.reactionBtn}>
                     <Text style={{ fontSize: 16 }}>{emoji}</Text>
                   </SnappyPressable>
                 ))}
                 <SnappyPressable
                   onPress={() => {
-                    setReplyTarget(msg);
+                    setReplyTarget(entry);
                     setActiveActionMsgId(null);
                   }}
-                  style={[
-                    styles.replyPillBtn,
-                    { backgroundColor: theme.colors.elevatedSurface },
-                  ]}
+                  style={[styles.replyPillBtn, { backgroundColor: theme.colors.elevatedSurface }]}
                 >
                   <Reply size={13} color={theme.colors.primaryAccent} />
-                  <Text
-                    style={{
-                      color: theme.colors.primaryAccent,
-                      fontSize: 11,
-                      fontWeight: '600',
-                    }}
-                  >
+                  <Text style={{ color: theme.colors.primaryAccent, fontSize: 11, fontWeight: '600' }}>
                     Reply
                   </Text>
                 </SnappyPressable>
@@ -389,6 +444,14 @@ export default function ChatTabScreen() {
     );
   };
 
+  const filterChips: { id: ChatFilterKind; label: string; count: number }[] = [
+    { id: 'all', label: isRtl ? 'همه' : 'All', count: counts.all },
+    { id: 'text', label: isRtl ? 'پیام‌ها' : 'Messages', count: counts.text },
+    { id: 'check_in', label: isRtl ? 'اعلام وضعیت' : 'Check-ins', count: counts.check_in },
+    { id: 'places', label: isRtl ? 'مکان‌ها' : 'Places', count: counts.places },
+    { id: 'events', label: isRtl ? 'رویدادها' : 'Events', count: counts.events },
+  ];
+
   return (
     <KeyboardAvoidingView
       style={[
@@ -397,40 +460,39 @@ export default function ChatTabScreen() {
       ]}
       behavior="padding"
     >
+      {/* Clean Header */}
       <View style={[styles.header, { borderBottomColor: theme.colors.border }]}>
-        <UserAvatar avatarId={partner.avatarId} size={40} />
+        <UserAvatar avatarId={partner.avatarId} size={42} />
         <View style={{ flex: 1 }}>
-          <Text style={[styles.title, { color: theme.colors.primaryText }]}>
+          <Text style={[styles.title, { color: theme.colors.primaryText, fontFamily: fontForLang(language, 'bold') }]}>
             {partner.name}
           </Text>
-          <Text style={{ color: theme.colors.secondaryText, fontSize: 12 }}>
-            {hasActiveFilters
-              ? `${filteredRows.length} / ${partnerMessages.length} ${t.chat.messagesCount}`
-              : `${partnerMessages.length} ${t.chat.messagesCount} • ${t.chat.tapToReact}`}
+          <Text style={{ color: theme.colors.secondaryText, fontSize: 11.5 }} numberOfLines={1}>
+            {moodActive
+              ? `${partner.moodEmoji ?? ''} ${partner.moodText ?? ''}`
+              : togetherState !== 'unknown'
+                ? `${translateTogetherState(togetherState, language)}${togetherDistanceMeters !== null ? ` • ${togetherDistanceMeters < 1000 ? `${togetherDistanceMeters} m` : `${(togetherDistanceMeters / 1000).toFixed(1)} km`}` : ''}`
+                : `${allEntries.length} ${isRtl ? 'پیام و رویداد' : 'messages & events'}`}
           </Text>
         </View>
+        <SnappyPressable
+          onPress={() => router.push('/(tabs)/hub')}
+          style={[styles.headerIconBtn, { backgroundColor: theme.colors.accentSubtle, borderColor: theme.colors.primaryAccent }]}
+          accessibilityLabel="Open Together Hub"
+        >
+          <Heart size={16} color={theme.colors.primaryAccent} />
+        </SnappyPressable>
         <SnappyPressable
           onPress={() => setDateModalOpen(true)}
           style={[
             styles.headerIconBtn,
             {
-              backgroundColor: selectedDateKey
-                ? theme.colors.partnerWarmthSubtle
-                : theme.colors.elevatedSurface,
-              borderColor: selectedDateKey
-                ? theme.colors.primaryAccent
-                : theme.colors.border,
+              backgroundColor: selectedDateKey ? theme.colors.partnerWarmthSubtle : theme.colors.elevatedSurface,
+              borderColor: selectedDateKey ? theme.colors.primaryAccent : theme.colors.border,
             },
           ]}
         >
-          <Calendar
-            size={17}
-            color={
-              selectedDateKey
-                ? theme.colors.primaryAccent
-                : theme.colors.primaryText
-            }
-          />
+          <Calendar size={16} color={selectedDateKey ? theme.colors.primaryAccent : theme.colors.primaryText} />
         </SnappyPressable>
         <SnappyPressable
           onPress={() => {
@@ -440,148 +502,90 @@ export default function ChatTabScreen() {
           style={[
             styles.headerIconBtn,
             {
-              backgroundColor: searchOpen
-                ? theme.colors.partnerWarmthSubtle
-                : theme.colors.elevatedSurface,
-              borderColor: searchOpen
-                ? theme.colors.primaryAccent
-                : theme.colors.border,
+              backgroundColor: searchOpen ? theme.colors.partnerWarmthSubtle : theme.colors.elevatedSurface,
+              borderColor: searchOpen ? theme.colors.primaryAccent : theme.colors.border,
             },
           ]}
         >
-          {searchOpen ? (
-            <X size={17} color={theme.colors.primaryAccent} />
-          ) : (
-            <Search size={17} color={theme.colors.primaryText} />
-          )}
+          {searchOpen ? <X size={16} color={theme.colors.primaryAccent} /> : <Search size={16} color={theme.colors.primaryText} />}
         </SnappyPressable>
       </View>
 
-      {searchOpen || selectedDateKey ? (
-        <View
-          style={[
-            styles.searchDrawer,
-            {
-              top: insets.top + 66,
-              backgroundColor: theme.colors.surface,
-              borderColor: theme.colors.border,
-            },
-          ]}
-        >
-          {searchOpen ? (
-            <View
-              style={[
-                styles.searchInputRow,
-                {
-                  backgroundColor: theme.colors.elevatedSurface,
-                  borderColor: theme.colors.border,
-                },
-              ]}
+      {/* Always-visible filter strip with live counts */}
+      <View style={styles.filterWrap}>
+        <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.filterChipsRow}>
+          {selectedDateKey ? (
+            <SnappyPressable
+              onPress={() => setSelectedDateKey(null)}
+              style={[styles.filterChip, { backgroundColor: theme.colors.champagneSubtle, borderColor: theme.colors.champagne }]}
             >
-              <Search size={15} color={theme.colors.secondaryText} />
-              <TextInput
-                value={searchQuery}
-                onChangeText={setSearchQuery}
-                placeholder="Search notes, places, check-ins…"
-                placeholderTextColor={theme.colors.muted}
-                style={{ flex: 1, color: theme.colors.primaryText, fontSize: 13 }}
-              />
-              {searchQuery ? (
-                <Pressable onPress={() => setSearchQuery('')} hitSlop={8}>
-                  <X size={14} color={theme.colors.secondaryText} />
-                </Pressable>
-              ) : null}
-            </View>
+              <Calendar size={11} color={theme.colors.champagne} />
+              <Text style={{ color: theme.colors.champagne, fontSize: 11.5, fontWeight: '700' }}>{selectedDateKey}</Text>
+              <X size={11} color={theme.colors.champagne} />
+            </SnappyPressable>
           ) : null}
-
-          <ScrollView
-            horizontal
-            showsHorizontalScrollIndicator={false}
-            contentContainerStyle={styles.filterChipsRow}
-          >
-            {selectedDateKey ? (
+          {filterChips.map((chip) => {
+            const active = filterKind === chip.id;
+            return (
               <SnappyPressable
-                onPress={() => setSelectedDateKey(null)}
+                key={chip.id}
+                onPress={() => setFilterKind(chip.id)}
                 style={[
                   styles.filterChip,
                   {
-                    backgroundColor: theme.colors.champagneSubtle,
-                    borderColor: theme.colors.champagne,
+                    backgroundColor: active ? theme.colors.primaryAccent : theme.colors.surface,
+                    borderColor: active ? theme.colors.primaryAccent : theme.colors.border,
                   },
                 ]}
               >
-                <Calendar size={12} color={theme.colors.champagne} />
                 <Text
                   style={{
-                    color: theme.colors.champagne,
-                    fontSize: 11,
+                    color: active ? '#13111C' : theme.colors.primaryText,
+                    fontSize: 11.5,
                     fontWeight: '700',
+                    includeFontPadding: false,
                   }}
                 >
-                  {selectedDateKey}
+                  {chip.label} ({chip.count})
                 </Text>
-                <X size={12} color={theme.colors.champagne} />
               </SnappyPressable>
-            ) : null}
+            );
+          })}
+        </ScrollView>
+      </View>
 
-            {(
-              [
-                { id: 'all', label: 'All' },
-                { id: 'text', label: 'Notes' },
-                { id: 'check_in', label: 'Check-ins' },
-                { id: 'system', label: 'Events' },
-              ] as const
-            ).map((chip) => {
-              const active = filterKind === chip.id;
-              return (
-                <SnappyPressable
-                  key={chip.id}
-                  onPress={() => setFilterKind(chip.id)}
-                  style={[
-                    styles.filterChip,
-                    {
-                      backgroundColor: active
-                        ? theme.colors.partnerWarmthSubtle
-                        : theme.colors.elevatedSurface,
-                      borderColor: active
-                        ? theme.colors.primaryAccent
-                        : theme.colors.border,
-                    },
-                  ]}
-                >
-                  <Text
-                    style={{
-                      color: active
-                        ? theme.colors.primaryAccent
-                        : theme.colors.secondaryText,
-                      fontSize: 11,
-                      fontWeight: '600',
-                    }}
-                  >
-                    {chip.label}
-                  </Text>
-                </SnappyPressable>
-              );
-            })}
-          </ScrollView>
+      {searchOpen ? (
+        <View style={[styles.searchInline, { backgroundColor: theme.colors.surface, borderColor: theme.colors.border }]}>
+          <Search size={15} color={theme.colors.secondaryText} />
+          <TextInput
+            value={searchQuery}
+            onChangeText={setSearchQuery}
+            placeholder={isRtl ? 'جستجو در پیام‌ها، مکان‌ها و رویدادها…' : 'Search messages, places & events…'}
+            placeholderTextColor={theme.colors.muted}
+            style={{ flex: 1, color: theme.colors.primaryText, fontSize: 13 }}
+          />
+          {searchQuery ? (
+            <Pressable onPress={() => setSearchQuery('')} hitSlop={8}>
+              <X size={14} color={theme.colors.secondaryText} />
+            </Pressable>
+          ) : null}
         </View>
       ) : null}
 
-      {/* Virtualized FlatList handles thousands of chat messages smoothly */}
+      {/* Unified Chronological Timeline of Messages & Events */}
       <FlatList
         data={filteredRows}
         keyExtractor={(item) => item.key}
         renderItem={renderItem}
         contentContainerStyle={styles.messagesList}
-        initialNumToRender={20}
-        maxToRenderPerBatch={15}
-        windowSize={9}
-        removeClippedSubviews
+        initialNumToRender={24}
+        maxToRenderPerBatch={18}
+        windowSize={10}
         showsVerticalScrollIndicator={false}
         ListEmptyComponent={
           <View style={styles.emptyWrap}>
-            <Text style={{ color: theme.colors.secondaryText, fontSize: 13 }}>
-              No messages match this filter.
+            <Text style={{ color: theme.colors.secondaryText, fontSize: 13.5 }}>
+              {isRtl ? 'هنوز پیام یا رویدادی با این فیلتر نیست.' : 'No messages or events match this filter.'}
             </Text>
             {hasActiveFilters ? (
               <SnappyPressable
@@ -590,22 +594,10 @@ export default function ChatTabScreen() {
                   setSelectedDateKey(null);
                   setFilterKind('all');
                 }}
-                style={[
-                  styles.clearBtn,
-                  {
-                    backgroundColor: theme.colors.partnerWarmthSubtle,
-                    borderColor: theme.colors.primaryAccent,
-                  },
-                ]}
+                style={[styles.clearBtn, { backgroundColor: theme.colors.partnerWarmthSubtle, borderColor: theme.colors.primaryAccent }]}
               >
-                <Text
-                  style={{
-                    color: theme.colors.primaryAccent,
-                    fontSize: 12,
-                    fontWeight: '600',
-                  }}
-                >
-                  Reset Filters
+                <Text style={{ color: theme.colors.primaryAccent, fontSize: 12, fontWeight: '700' }}>
+                  {isRtl ? 'پاک کردن فیلترها' : 'Reset Filters'}
                 </Text>
               </SnappyPressable>
             ) : null}
@@ -613,7 +605,7 @@ export default function ChatTabScreen() {
         }
       />
 
-      {/* Large, easy-to-tap Quick Check-in Chips (hidden only when composer is focused AND keyboard is visible) */}
+      {/* Quick Check-in Chips — hidden ONLY while composer TextInput is focused AND keyboard is visible */}
       {!hideQuickCheckIns ? (
         <ScrollView
           horizontal
@@ -636,13 +628,7 @@ export default function ChatTabScreen() {
               ]}
             >
               <Heart size={12} color={theme.colors.primaryAccent} />
-              <Text
-                style={{
-                  color: theme.colors.primaryText,
-                  fontSize: 13,
-                  fontWeight: '600',
-                }}
-              >
+              <Text style={{ color: theme.colors.primaryText, fontSize: 13, fontWeight: '600' }}>
                 {note}
               </Text>
             </SnappyPressable>
@@ -651,20 +637,9 @@ export default function ChatTabScreen() {
       ) : null}
 
       {replyTarget ? (
-        <View
-          style={[
-            styles.replyBanner,
-            {
-              backgroundColor: theme.colors.elevatedSurface,
-              borderTopColor: theme.colors.border,
-            },
-          ]}
-        >
+        <View style={[styles.replyBanner, { backgroundColor: theme.colors.elevatedSurface, borderTopColor: theme.colors.border }]}>
           <Reply size={14} color={theme.colors.primaryAccent} />
-          <Text
-            numberOfLines={1}
-            style={{ flex: 1, color: theme.colors.secondaryText, fontSize: 12 }}
-          >
+          <Text numberOfLines={1} style={{ flex: 1, color: theme.colors.secondaryText, fontSize: 12 }}>
             Replying to: {replyTarget.text}
           </Text>
           <Pressable onPress={() => setReplyTarget(null)} hitSlop={8}>
@@ -673,15 +648,7 @@ export default function ChatTabScreen() {
         </View>
       ) : null}
 
-      <View
-        style={[
-          styles.composer,
-          {
-            backgroundColor: theme.colors.surface,
-            borderColor: theme.colors.border,
-          },
-        ]}
-      >
+      <View style={[styles.composer, { backgroundColor: theme.colors.surface, borderColor: theme.colors.border }]}>
         <TextInput
           value={draft}
           onChangeText={setDraft}
@@ -700,15 +667,9 @@ export default function ChatTabScreen() {
         />
         <SnappyPressable
           onPress={onSend}
-          style={[
-            styles.sendBtn,
-            {
-              backgroundColor: theme.colors.primaryAccent,
-              borderRadius: theme.radii.card,
-            },
-          ]}
+          style={[styles.sendBtn, { backgroundColor: draft.trim() ? theme.colors.primaryAccent : theme.colors.elevatedSurface }]}
         >
-          <Send size={17} color="#121016" />
+          <Send size={17} color={draft.trim() ? '#121016' : theme.colors.muted} />
         </SnappyPressable>
       </View>
 
@@ -728,12 +689,12 @@ const styles = StyleSheet.create({
   header: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 10,
-    paddingHorizontal: 16,
-    paddingBottom: 12,
+    gap: 9,
+    paddingHorizontal: 14,
+    paddingBottom: 10,
     borderBottomWidth: StyleSheet.hairlineWidth,
   },
-  title: { fontSize: 18, fontWeight: '700' },
+  title: { fontSize: 18 },
   headerIconBtn: {
     width: 36,
     height: 36,
@@ -742,113 +703,95 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
   },
-  searchDrawer: {
-    position: 'absolute',
-    left: 12,
-    right: 12,
-    zIndex: 30,
-    elevation: 8,
-    paddingHorizontal: 14,
-    paddingVertical: 10,
-    gap: 8,
-    borderRadius: 18,
-    borderWidth: 1,
+  filterWrap: {
+    height: 44,
+    flexShrink: 0,
+    flexGrow: 0,
+    justifyContent: 'center',
   },
-  searchInputRow: {
+  filterChipsRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 7,
+    paddingHorizontal: 14,
+    height: 44,
+  },
+  filterChip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    height: 30,
+    flexShrink: 0,
+    paddingHorizontal: 11,
+    borderRadius: 999,
+    borderWidth: 1,
+    justifyContent: 'center',
+  },
+  searchInline: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 8,
+    marginHorizontal: 14,
+    marginBottom: 6,
     paddingHorizontal: 12,
     paddingVertical: 7,
     borderRadius: 12,
     borderWidth: 1,
   },
-  filterChipsRow: { gap: 8, alignItems: 'center' },
-  filterChip: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 5,
-    paddingHorizontal: 11,
-    paddingVertical: 5,
-    borderRadius: 999,
-    borderWidth: 1,
-  },
-  messagesList: { padding: 16, paddingBottom: 16 },
-  emptyWrap: { alignItems: 'center', paddingVertical: 40, gap: 10 },
-  clearBtn: {
-    paddingHorizontal: 14,
-    paddingVertical: 7,
-    borderRadius: 999,
-    borderWidth: 1,
-  },
+  messagesList: { paddingHorizontal: 14, paddingTop: 6, paddingBottom: 14 },
   dayDividerWrap: { alignItems: 'center', marginVertical: 4 },
-  dayPill: { paddingHorizontal: 12, paddingVertical: 4, borderRadius: 12 },
-  systemWrap: { alignItems: 'center' },
-  systemPill: {
+  dayPill: { paddingHorizontal: 11, paddingVertical: 3, borderRadius: 999 },
+  eventWrap: { paddingHorizontal: 2 },
+  eventCard: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 6,
-    paddingHorizontal: 12,
-    paddingVertical: 5,
-    borderRadius: 14,
-    borderWidth: 1,
-  },
-  checkInCard: {
-    maxWidth: '82%',
-    paddingHorizontal: 14,
+    gap: 10,
     paddingVertical: 10,
+    paddingHorizontal: 12,
+    borderRadius: 15,
     borderWidth: 1,
-    gap: 4,
+    borderLeftWidth: 3.5,
   },
-  checkInTop: { flexDirection: 'row', alignItems: 'center', gap: 5 },
-  bubble: { maxWidth: '80%', paddingHorizontal: 14, paddingVertical: 10 },
-  metaRow: {
-    flexDirection: 'row',
+  eventIconWell: {
+    width: 30,
+    height: 30,
+    borderRadius: 10,
     alignItems: 'center',
-    justifyContent: 'flex-end',
-    gap: 5,
-    marginTop: 4,
+    justifyContent: 'center',
   },
-  reactionBadge: {
-    paddingHorizontal: 8,
-    paddingVertical: 2,
-    borderRadius: 999,
-    borderWidth: 1,
-  },
+  bubble: { maxWidth: '82%', paddingHorizontal: 13, paddingVertical: 9, gap: 4 },
+  checkInCard: { maxWidth: '86%', borderWidth: 1, paddingHorizontal: 13, paddingVertical: 10, gap: 4 },
+  checkInTop: { flexDirection: 'row', alignItems: 'center', gap: 5 },
+  metaRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'flex-end', gap: 4 },
+  reactionBadge: { paddingHorizontal: 8, paddingVertical: 2, borderRadius: 999, borderWidth: 1 },
   reactionPicker: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 4,
+    gap: 6,
     paddingHorizontal: 8,
     paddingVertical: 5,
     borderRadius: 999,
     borderWidth: 1,
   },
-  reactionBtn: { paddingHorizontal: 5, paddingVertical: 2 },
-  replyPillBtn: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 4,
-    paddingHorizontal: 8,
-    paddingVertical: 4,
-    borderRadius: 999,
-    marginLeft: 2,
-  },
-  quickBar: { maxHeight: 54, zIndex: 10 },
-  quickBarContent: { paddingHorizontal: 16, gap: 8, alignItems: 'center' },
+  reactionBtn: { paddingHorizontal: 4, paddingVertical: 2 },
+  replyPillBtn: { flexDirection: 'row', alignItems: 'center', gap: 4, paddingHorizontal: 9, paddingVertical: 4, borderRadius: 999 },
+  emptyWrap: { alignItems: 'center', gap: 12, paddingTop: 72 },
+  clearBtn: { paddingHorizontal: 14, paddingVertical: 8, borderRadius: 999, borderWidth: 1 },
+  quickBar: { flexGrow: 0, flexShrink: 0, maxHeight: 50 },
+  quickBarContent: { paddingHorizontal: 14, paddingVertical: 6, gap: 8, alignItems: 'center' },
   quickChip: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 6,
-    paddingHorizontal: 14,
-    paddingVertical: 9,
+    paddingHorizontal: 13,
+    paddingVertical: 7,
     borderWidth: 1,
   },
   replyBanner: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 8,
-    paddingHorizontal: 16,
+    paddingHorizontal: 14,
     paddingVertical: 7,
     borderTopWidth: StyleSheet.hairlineWidth,
   },
@@ -856,14 +799,21 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     gap: 8,
-    paddingHorizontal: 14,
-    paddingVertical: 10,
-    borderTopWidth: 1,
+    paddingHorizontal: 12,
+    paddingVertical: 9,
+    borderTopWidth: StyleSheet.hairlineWidth,
   },
-  input: { flex: 1, paddingHorizontal: 14, paddingVertical: 10, fontSize: 14 },
+  input: {
+    flex: 1,
+    paddingHorizontal: 13,
+    paddingVertical: 9,
+    fontSize: 14,
+    maxHeight: 110,
+  },
   sendBtn: {
-    width: 42,
-    height: 42,
+    width: 40,
+    height: 40,
+    borderRadius: 14,
     alignItems: 'center',
     justifyContent: 'center',
   },

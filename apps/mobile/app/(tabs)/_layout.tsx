@@ -12,7 +12,9 @@ export default function TabsLayout() {
       <Tabs.Screen name="chat" options={{ title: 'Chat' }} />
       <Tabs.Screen name="history" options={{ title: 'History' }} />
       <Tabs.Screen name="places" options={{ title: 'Places' }} />
-      <Tabs.Screen name="sleep" options={{ title: 'Sleep' }} />
+      <Tabs.Screen name="hub" options={{ title: 'Hub' }} />
+      {/* Kept as a full route, reached cleanly from History & Hub so the tab bar stays roomy (5 tabs) */}
+      <Tabs.Screen name="sleep" options={{ title: 'Sleep', href: null }} />
     </Tabs>
   );
 }

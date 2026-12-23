@@ -490,6 +490,12 @@ class BesideLocationService : Service() {
                 val pLon = item.optDouble("longitude", Double.NaN)
                 val pAcc = item.optDouble("accuracyMeters", 50.0)
                 if (!pLat.isNaN() && !pLon.isNaN() && pAcc <= 120.0) {
+                  BesideMapWidget.maybeFetchMapBitmapAsync(
+                    context,
+                    pLat,
+                    pLon,
+                    partnerObj.optString("privacyMode", "exact") == "bubble"
+                  )
                   currentPlaceName = evaluateAndNotifyPartnerPlace(
                     context, pName, pLat, pLon, isFa, item
                   )

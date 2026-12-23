@@ -1,86 +1,90 @@
 import React, { useMemo, useState } from 'react';
-import { ScrollView, StyleSheet, Text, View } from 'react-native';
+import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import Svg, { Circle } from 'react-native-svg';
-import { Clock, Coffee, Heart, Moon, Sparkles, Sun } from 'lucide-react-native';
+import { useRouter } from 'expo-router';
+import { Coffee, Heart, Moon, Route, Sun } from 'lucide-react-native';
 import { useTheme } from '../../src/theme/ThemeProvider';
 import { useAppStore } from '../../src/stores/useAppStore';
 import { SnappyPressable } from '../../src/components/SnappyPressable';
 import { SurfaceCard } from '../../src/components/SurfaceCard';
 import { UserAvatar } from '../../src/components/UserAvatar';
 import { formatDurationMinutes, formatLocalDateKey } from '../../src/utils/format';
-import { fontForLang, getTranslations } from '../../src/i18n/translations';
+import { fontForLang } from '../../src/i18n/translations';
 import { SleepSessionRecord } from '../../src/types/domain';
 import {
-  AnalyzedBout,
   analyzeSleepNights,
   averageDuration,
   getOvernightBarRange,
 } from '../../src/features/device-status/sleepAnalytics';
 
-function SyncRing({
-  score,
+function PersonStatusTile({
+  name,
+  avatarId,
+  initials,
   accent,
-  trackColor,
-  textColor,
-  subLabel,
+  isSleeping,
+  durationText,
+  windowText,
+  isFa,
+  surfaceBg,
+  borderColor,
+  textPrimary,
+  textSecondary,
+  textMuted,
 }: {
-  score: number | null;
+  name: string;
+  avatarId?: string;
+  initials?: string;
   accent: string;
-  trackColor: string;
-  textColor: string;
-  subLabel: string;
+  isSleeping: boolean;
+  durationText: string;
+  windowText: string;
+  isFa: boolean;
+  surfaceBg: string;
+  borderColor: string;
+  textPrimary: string;
+  textSecondary: string;
+  textMuted: string;
 }) {
-  const size = 94;
-  const stroke = 8;
-  const r = (size - stroke) / 2;
-  const circ = 2 * Math.PI * r;
-  const offset =
-    score === null ? circ : circ * (1 - Math.min(100, Math.max(0, score)) / 100);
-
   return (
-    <View style={{ width: size, height: size, alignItems: 'center', justifyContent: 'center' }}>
-      <Svg width={size} height={size}>
-        <Circle cx={size / 2} cy={size / 2} r={r} stroke={trackColor} strokeWidth={stroke} fill="none" />
-        <Circle
-          cx={size / 2}
-          cy={size / 2}
-          r={r}
-          stroke={accent}
-          strokeWidth={stroke}
-          strokeDasharray={`${circ} ${circ}`}
-          strokeDashoffset={offset}
-          strokeLinecap="round"
-          fill="none"
-          rotation={-90}
-          origin={`${size / 2}, ${size / 2}`}
-        />
-      </Svg>
-      <View style={styles.ringCenter}>
-        <Text style={{ color: textColor, fontSize: 22, fontWeight: '800' }}>
-          {score === null ? '—' : `${score}%`}
-        </Text>
-        <Text style={{ color: accent, fontSize: 9.5, fontWeight: '700', letterSpacing: 0.6 }}>
-          {subLabel}
-        </Text>
+    <View style={[styles.personTile, { backgroundColor: surfaceBg, borderColor }]}>
+      <View style={[styles.personHead, isFa && { flexDirection: 'row-reverse' }]}>
+        <View style={[styles.avatarRing, { borderColor: accent }]}>
+          <UserAvatar avatarId={avatarId} initials={initials} size={34} />
+        </View>
+        <View style={{ flex: 1 }}>
+          <Text
+            numberOfLines={1}
+            style={{ color: textPrimary, fontSize: 13.5, fontWeight: '700', textAlign: isFa ? 'right' : 'left' }}
+          >
+            {name}
+          </Text>
+          <View style={[styles.stateRow, isFa && { flexDirection: 'row-reverse' }]}>
+            {isSleeping ? (
+              <Moon size={11} color={accent} />
+            ) : (
+              <Sun size={11} color="#F0C987" />
+            )}
+            <Text style={{ color: isSleeping ? accent : textSecondary, fontSize: 11, fontWeight: '600' }}>
+              {isSleeping ? (isFa ? 'استراحت' : 'Resting') : (isFa ? 'بیدار' : 'Awake')}
+            </Text>
+          </View>
+        </View>
       </View>
+
+      <Text style={{ color: textPrimary, fontSize: 20, fontWeight: '800', marginTop: 10, textAlign: isFa ? 'right' : 'left' }}>
+        {durationText}
+      </Text>
+      <Text style={{ color: textMuted, fontSize: 11.5, marginTop: 2, textAlign: isFa ? 'right' : 'left' }}>
+        {windowText}
+      </Text>
     </View>
   );
 }
 
-function tierLabel(tier: AnalyzedBout['tier'], isFa: boolean): string {
-  switch (tier) {
-    case 'pattern_likely':
-      return isFa ? 'الگوی خواب احتمالی' : 'Strong rest pattern';
-    case 'estimated_rest':
-      return isFa ? 'استراحت برآوردشده' : 'Estimated rest';
-    case 'brief_idle':
-      return isFa ? 'بی‌حرکتی کوتاه' : 'Brief idle';
-  }
-}
-
 export default function SleepTabScreen() {
   const insets = useSafeAreaInsets();
+  const router = useRouter();
   const { theme } = useTheme();
   const partner = useAppStore((s) => s.partner);
   const isPaired = useAppStore((s) => s.isPaired);
@@ -89,7 +93,6 @@ export default function SleepTabScreen() {
   const trackingEnv = useAppStore((s) => s.trackingEnv);
   const sleepSessions = useAppStore((s) => s.sleepSessions);
   const language = useAppStore((s) => s.language);
-  const t = getTranslations(language);
   const isFa = language === 'fa';
 
   const combinedSessions = useMemo<SleepSessionRecord[]>(() => {
@@ -113,7 +116,7 @@ export default function SleepTabScreen() {
         sleepStartAt: dt.toISOString(),
         durationMinutes: Math.max(0, Math.round((Date.now() - ms) / 60_000)),
         isOngoing: true,
-        confidenceNote: 'Estimated from continuous phone stillness',
+        confidenceNote: 'Estimated from overnight phone stillness',
         updatedAt: new Date().toISOString(),
       };
     };
@@ -160,11 +163,10 @@ export default function SleepTabScreen() {
   );
   const overlapWidth = Math.max(0, overlapRight - overlapLeft);
 
-  const formatDayHeader = (dateKey: string) => {
+  const formatPillDay = (dateKey: string) => {
     const d = new Date(`${dateKey}T12:00:00`);
     if (Number.isNaN(d.getTime())) return dateKey;
     return d.toLocaleDateString(isFa ? 'fa-IR' : 'en-US', {
-      weekday: 'short',
       month: 'short',
       day: 'numeric',
     });
@@ -177,49 +179,106 @@ export default function SleepTabScreen() {
         { backgroundColor: theme.colors.background, paddingTop: insets.top + 8 },
       ]}
     >
-      {/* Header */}
+      {/* Header + Journeys / Sleep Switcher */}
       <View style={[styles.header, isFa && { flexDirection: 'row-reverse' }]}>
-        <View style={{ flex: 1 }}>
-          <Text
-            style={[
-              styles.title,
-              {
-                color: theme.colors.primaryText,
-                fontFamily: fontForLang(language, 'bold'),
-                textAlign: isFa ? 'right' : 'left',
-              },
-            ]}
+        <Text
+          style={[
+            styles.title,
+            {
+              color: theme.colors.primaryText,
+              fontFamily: fontForLang(language, 'bold'),
+              flex: 1,
+              textAlign: isFa ? 'right' : 'left',
+            },
+          ]}
+        >
+          {isFa ? 'خواب' : 'Sleep'}
+        </Text>
+
+        <View
+          style={[
+            styles.switcher,
+            { backgroundColor: theme.colors.surface, borderColor: theme.colors.border },
+          ]}
+        >
+          <Pressable
+            onPress={() => router.replace('/(tabs)/history')}
+            style={styles.switchBtn}
           >
-            {isFa ? 'خواب و ریتم شبانه' : 'Sleep & Rhythm'}
-          </Text>
-          <Text
-            style={[
-              styles.subtitle,
-              {
-                color: theme.colors.secondaryText,
-                fontFamily: fontForLang(language, 'regular'),
-                textAlign: isFa ? 'right' : 'left',
-              },
-            ]}
-          >
-            {night
-              ? formatDayHeader(night.dateKey)
-              : isFa
-                ? 'برآورد هوشمند از آرامش گوشی در شب'
-                : 'Gentle overnight stillness insights for two'}
-          </Text>
-        </View>
-        <View style={[styles.iconBadge, { backgroundColor: theme.colors.accentSubtle }]}>
-          <Moon size={19} color={theme.colors.primaryAccent} />
+            <Route size={13} color={theme.colors.muted} />
+            <Text style={{ color: theme.colors.secondaryText, fontSize: 11.5, fontWeight: '600' }}>
+              {isFa ? 'مسیرها' : 'Journeys'}
+            </Text>
+          </Pressable>
+          <View style={[styles.switchBtn, { backgroundColor: theme.colors.accentSubtle }]}>
+            <Moon size={13} color={theme.colors.primaryAccent} />
+            <Text style={{ color: theme.colors.primaryAccent, fontSize: 11.5, fontWeight: '700' }}>
+              {isFa ? 'خواب' : 'Sleep'}
+            </Text>
+          </View>
         </View>
       </View>
 
       <ScrollView contentContainerStyle={styles.scrollContent} showsVerticalScrollIndicator={false}>
+        {/* Side-by-side Live Rest Cards — always visible and clear */}
+        <View style={styles.pairRow}>
+          <PersonStatusTile
+            name={isFa ? 'شما' : selfProfile.name || 'You'}
+            avatarId={selfProfile.avatarId}
+            initials={selfProfile.name?.slice(0, 1).toUpperCase() || 'Y'}
+            accent={theme.colors.secondaryAccent}
+            isSleeping={Boolean(trackingEnv?.isLikelySleeping)}
+            durationText={
+              night?.selfMain
+                ? formatDurationMinutes(night.selfMain.durationMinutes, language)
+                : '—'
+            }
+            windowText={
+              night?.selfMain
+                ? `${night.selfMain.startHHmm} → ${night.selfMain.isOngoing ? (isFa ? 'اکنون' : 'Now') : night.selfMain.wakeHHmm || '—'}`
+                : isFa
+                  ? 'داده‌ای نیست'
+                  : 'No night yet'
+            }
+            isFa={isFa}
+            surfaceBg={theme.colors.surface}
+            borderColor={theme.colors.border}
+            textPrimary={theme.colors.primaryText}
+            textSecondary={theme.colors.secondaryText}
+            textMuted={theme.colors.muted}
+          />
+          <PersonStatusTile
+            name={isPaired ? partner.name : isFa ? 'همسفر' : 'Partner'}
+            avatarId={partner.avatarId}
+            initials={partner.initials || 'P'}
+            accent={theme.colors.primaryAccent}
+            isSleeping={Boolean(isPaired && partner.isLikelySleeping)}
+            durationText={
+              night?.partnerMain
+                ? formatDurationMinutes(night.partnerMain.durationMinutes, language)
+                : '—'
+            }
+            windowText={
+              night?.partnerMain
+                ? `${night.partnerMain.startHHmm} → ${night.partnerMain.isOngoing ? (isFa ? 'اکنون' : 'Now') : night.partnerMain.wakeHHmm || '—'}`
+                : isFa
+                  ? 'داده‌ای نیست'
+                  : 'No night yet'
+            }
+            isFa={isFa}
+            surfaceBg={theme.colors.surface}
+            borderColor={theme.colors.border}
+            textPrimary={theme.colors.primaryText}
+            textSecondary={theme.colors.secondaryText}
+            textMuted={theme.colors.muted}
+          />
+        </View>
+
         {!night ? (
           <SurfaceCard elevated>
-            <View style={{ alignItems: 'center', paddingVertical: 28, gap: 12 }}>
-              <View style={[styles.emptyIcon, { backgroundColor: theme.colors.elevatedSurface }]}>
-                <Sparkles size={24} color={theme.colors.champagne} />
+            <View style={{ alignItems: 'center', paddingVertical: 26, gap: 10 }}>
+              <View style={[styles.emptyIcon, { backgroundColor: theme.colors.accentSubtle }]}>
+                <Moon size={26} color={theme.colors.primaryAccent} />
               </View>
               <Text
                 style={{
@@ -229,7 +288,7 @@ export default function SleepTabScreen() {
                   textAlign: 'center',
                 }}
               >
-                {isFa ? 'هنوز الگوی خوابی ثبت نشده' : 'No rest patterns recorded yet'}
+                {isFa ? 'هنوز شبی ثبت نشده' : 'No sleep nights recorded yet'}
               </Text>
               <Text
                 style={{
@@ -237,131 +296,73 @@ export default function SleepTabScreen() {
                   fontSize: 13,
                   lineHeight: 20,
                   textAlign: 'center',
-                  maxWidth: 280,
-                  fontFamily: fontForLang(language, 'regular'),
+                  maxWidth: 270,
                 }}
               >
                 {isFa
-                  ? 'کنارت از سکون طولانی و خاموش بودن صفحه در طول شب برای برآورد ملایم استراحت شما استفاده می‌کند.'
-                  : 'Beside gently estimates rest from continuous overnight phone stillness and screen-off periods — never medical claims.'}
+                  ? 'وقتی گوشی شب‌هنگام برای مدت طولانی خاموش و بی‌حرکت باشد، برآورد استراحت این‌جا نمایش داده می‌شود.'
+                  : 'Rest estimates appear here automatically after long overnight screen-off stillness.'}
               </Text>
             </View>
           </SurfaceCard>
         ) : (
           <>
-            {/* Hero Sync & Night Summary Card */}
-            <SurfaceCard elevated>
-              <View style={[styles.heroRow, isFa && { flexDirection: 'row-reverse' }]}>
-                <SyncRing
-                  score={night.syncScore}
-                  accent={theme.colors.primaryAccent}
-                  trackColor={theme.colors.elevatedSurface}
-                  textColor={theme.colors.primaryText}
-                  subLabel={isFa ? 'هماهنگی' : 'RHYTHM'}
-                />
-                <View style={{ flex: 1, gap: 10 }}>
-                  <View style={[styles.personMini, isFa && { flexDirection: 'row-reverse' }]}>
-                    <View style={{ padding: 2, borderRadius: 999, borderWidth: 1.5, borderColor: theme.colors.secondaryAccent }}>
-                      <UserAvatar avatarId={selfProfile.avatarId} size={28} />
-                    </View>
-                    <View style={{ flex: 1 }}>
-                      <Text style={{ color: theme.colors.secondaryText, fontSize: 11.5 }}>
-                        {isFa ? 'شما' : selfProfile.name || 'You'}
-                      </Text>
-                      <Text
-                        style={{
-                          color: theme.colors.primaryText,
-                          fontSize: 17,
-                          fontFamily: fontForLang(language, 'bold'),
-                        }}
-                      >
-                        {night.selfMain ? formatDurationMinutes(night.selfMain.durationMinutes, language) : '—'}
-                      </Text>
-                    </View>
-                    <Text style={{ color: theme.colors.muted, fontSize: 11 }}>
-                      {night.selfMain
-                        ? `${night.selfMain.startHHmm} → ${night.selfMain.isOngoing ? (isFa ? 'اکنون' : 'Now') : night.selfMain.wakeHHmm || '—'}`
-                        : '—'}
-                    </Text>
-                  </View>
-
-                  <View style={[styles.divider, { backgroundColor: theme.colors.border }]} />
-
-                  <View style={[styles.personMini, isFa && { flexDirection: 'row-reverse' }]}>
-                    <View style={{ padding: 2, borderRadius: 999, borderWidth: 1.5, borderColor: theme.colors.primaryAccent }}>
-                      <UserAvatar avatarId={partner.avatarId} size={28} />
-                    </View>
-                    <View style={{ flex: 1 }}>
-                      <Text style={{ color: theme.colors.secondaryText, fontSize: 11.5 }}>
-                        {isPaired ? partner.name : isFa ? 'همسفر' : 'Partner'}
-                      </Text>
-                      <Text
-                        style={{
-                          color: theme.colors.primaryText,
-                          fontSize: 17,
-                          fontFamily: fontForLang(language, 'bold'),
-                        }}
-                      >
-                        {night.partnerMain ? formatDurationMinutes(night.partnerMain.durationMinutes, language) : '—'}
-                      </Text>
-                    </View>
-                    <Text style={{ color: theme.colors.muted, fontSize: 11 }}>
-                      {night.partnerMain
-                        ? `${night.partnerMain.startHHmm} → ${night.partnerMain.isOngoing ? (isFa ? 'اکنون' : 'Now') : night.partnerMain.wakeHHmm || '—'}`
-                        : '—'}
-                    </Text>
-                  </View>
-                </View>
-              </View>
-
-              <View
-                style={[
-                  styles.heroFoot,
-                  { backgroundColor: theme.colors.elevatedSurface, borderRadius: theme.radii.sm },
-                  isFa && { flexDirection: 'row-reverse' },
-                ]}
+            {/* Day Selector Pills */}
+            {nights.length > 1 ? (
+              <ScrollView
+                horizontal
+                showsHorizontalScrollIndicator={false}
+                contentContainerStyle={{ gap: 7 }}
               >
-                <Heart size={13} color={theme.colors.primaryAccent} />
-                <Text
-                  style={{
-                    color: theme.colors.secondaryText,
-                    fontSize: 12,
-                    flex: 1,
-                    textAlign: isFa ? 'right' : 'left',
-                    fontFamily: fontForLang(language, 'medium'),
-                  }}
-                >
-                  {night.selfMain && night.partnerMain && night.bedDeltaMinutes !== null
-                    ? isFa
-                      ? `هم‌پوشانی: ${formatDurationMinutes(night.overlapMinutes, language)} • اختلاف خواب: ${formatDurationMinutes(night.bedDeltaMinutes, language)}`
-                      : `Shared rest: ${formatDurationMinutes(night.overlapMinutes, language)} • Bedtime gap: ${formatDurationMinutes(night.bedDeltaMinutes, language)}`
-                    : isFa
-                      ? 'برای محاسبه هماهنگی، داده هر دو نفر لازم است.'
-                      : 'Both partners need a night recorded to compute shared overlap.'}
-                </Text>
-              </View>
-            </SurfaceCard>
+                {[...nights].reverse().map((n) => {
+                  const active = n.dateKey === night.dateKey;
+                  return (
+                    <Pressable
+                      key={n.dateKey}
+                      onPress={() => setSelectedKey(n.dateKey)}
+                      style={[
+                        styles.dayPill,
+                        {
+                          backgroundColor: active ? theme.colors.primaryAccent : theme.colors.surface,
+                          borderColor: active ? theme.colors.primaryAccent : theme.colors.border,
+                        },
+                      ]}
+                    >
+                      <Text
+                        style={{
+                          color: active ? '#13111C' : theme.colors.secondaryText,
+                          fontSize: 12,
+                          fontWeight: '700',
+                        }}
+                      >
+                        {formatPillDay(n.dateKey)}
+                      </Text>
+                    </Pressable>
+                  );
+                })}
+              </ScrollView>
+            ) : null}
 
-            {/* Dual Overnight Timeline */}
+            {/* Simple Overnight Timeline */}
             <SurfaceCard>
               <View style={[styles.sectionHead, isFa && { flexDirection: 'row-reverse' }]}>
-                <Clock size={15} color={theme.colors.champagne} />
+                <Heart size={15} color={theme.colors.primaryAccent} />
                 <Text
                   style={{
                     color: theme.colors.primaryText,
                     fontSize: 14.5,
-                    fontFamily: fontForLang(language, 'semibold'),
+                    fontFamily: fontForLang(language, 'bold'),
                     flex: 1,
                     textAlign: isFa ? 'right' : 'left',
                   }}
                 >
-                  {t.sleep.timelineTitle}
+                  {isFa ? 'بازه استراحت شبانه' : 'Overnight Window'}
                 </Text>
-                {night.selfMain && (
-                  <Text style={{ color: theme.colors.champagne, fontSize: 11, fontWeight: '600' }}>
-                    {tierLabel(night.selfMain.tier, isFa)}
+                {night.syncScore !== null ? (
+                  <Text style={{ color: theme.colors.primaryAccent, fontSize: 12.5, fontWeight: '800' }}>
+                    {night.syncScore}% {isFa ? 'هماهنگ' : 'sync'}
                   </Text>
-                )}
+                ) : null}
               </View>
 
               <View style={styles.axisLabels}>
@@ -414,7 +415,7 @@ export default function SleepTabScreen() {
               {overlapWidth > 0 && (
                 <View style={styles.trackBlock}>
                   <Text style={[styles.trackName, { color: theme.colors.champagne }]}>
-                    {isFa ? 'با هم' : 'Overlap'}
+                    {isFa ? 'مشترک' : 'Overlap'}
                   </Text>
                   <View style={[styles.trackRail, { backgroundColor: theme.colors.elevatedSurface }]}>
                     <View
@@ -432,28 +433,24 @@ export default function SleepTabScreen() {
               )}
             </SurfaceCard>
 
-            {/* 7-Night Rhythm Bar Chart */}
+            {/* 7-Night Bar Chart */}
             <SurfaceCard>
-              <View style={[styles.sectionHead, isFa && { flexDirection: 'row-reverse' }]}>
-                <Sun size={15} color={theme.colors.primaryAccent} />
-                <Text
-                  style={{
-                    color: theme.colors.primaryText,
-                    fontSize: 14.5,
-                    fontFamily: fontForLang(language, 'semibold'),
-                    flex: 1,
-                    textAlign: isFa ? 'right' : 'left',
-                  }}
-                >
-                  {isFa ? 'روند شب‌های اخیر' : 'Recent Nights'}
-                </Text>
-              </View>
-
+              <Text
+                style={{
+                  color: theme.colors.primaryText,
+                  fontSize: 14.5,
+                  fontFamily: fontForLang(language, 'bold'),
+                  marginBottom: 10,
+                  textAlign: isFa ? 'right' : 'left',
+                }}
+              >
+                {isFa ? 'شب‌های اخیر' : 'Recent Nights'}
+              </Text>
               <View style={styles.barsWrap}>
-                {nights.map((n) => {
+                {nights.slice(-7).map((n) => {
                   const active = n.dateKey === night.dateKey;
-                  const sH = n.selfMain ? Math.max(12, Math.round((n.selfMain.durationMinutes / maxChartMin) * 76)) : 4;
-                  const pH = n.partnerMain ? Math.max(12, Math.round((n.partnerMain.durationMinutes / maxChartMin) * 76)) : 4;
+                  const sH = n.selfMain ? Math.max(10, Math.round((n.selfMain.durationMinutes / maxChartMin) * 74)) : 4;
+                  const pH = n.partnerMain ? Math.max(10, Math.round((n.partnerMain.durationMinutes / maxChartMin) * 74)) : 4;
                   const d = new Date(`${n.dateKey}T12:00:00`);
                   const lbl = Number.isNaN(d.getTime())
                     ? n.dateKey.slice(-2)
@@ -464,10 +461,7 @@ export default function SleepTabScreen() {
                       onPress={() => setSelectedKey(n.dateKey)}
                       style={[
                         styles.barCol,
-                        active && {
-                          backgroundColor: theme.colors.accentSubtle,
-                          borderRadius: 12,
-                        },
+                        active && { backgroundColor: theme.colors.accentSubtle, borderRadius: 12 },
                       ]}
                     >
                       <View style={styles.barPair}>
@@ -476,9 +470,7 @@ export default function SleepTabScreen() {
                             styles.bar,
                             {
                               height: sH,
-                              backgroundColor: n.selfMain
-                                ? theme.colors.secondaryAccent
-                                : theme.colors.border,
+                              backgroundColor: n.selfMain ? theme.colors.secondaryAccent : theme.colors.border,
                             },
                           ]}
                         />
@@ -487,40 +479,27 @@ export default function SleepTabScreen() {
                             styles.bar,
                             {
                               height: pH,
-                              backgroundColor: n.partnerMain
-                                ? theme.colors.primaryAccent
-                                : theme.colors.border,
+                              backgroundColor: n.partnerMain ? theme.colors.primaryAccent : theme.colors.border,
                             },
                           ]}
                         />
                       </View>
-                      <Text
-                        style={{
-                          color: active ? theme.colors.primaryText : theme.colors.muted,
-                          fontSize: 11,
-                          fontWeight: active ? '700' : '500',
-                        }}
-                      >
+                      <Text style={{ color: active ? theme.colors.primaryText : theme.colors.muted, fontSize: 11, fontWeight: active ? '700' : '500' }}>
                         {lbl}
                       </Text>
                     </SnappyPressable>
                   );
                 })}
               </View>
-
               <View style={[styles.avgRow, { borderTopColor: theme.colors.border }]}>
                 <View style={styles.avgCell}>
-                  <Text style={{ color: theme.colors.muted, fontSize: 11 }}>
-                    {isFa ? 'میانگین شما' : 'Your avg'}
-                  </Text>
+                  <Text style={{ color: theme.colors.muted, fontSize: 11 }}>{isFa ? 'میانگین شما' : 'Your avg'}</Text>
                   <Text style={{ color: theme.colors.secondaryAccent, fontSize: 15, fontWeight: '700' }}>
                     {avgSelf ? formatDurationMinutes(avgSelf, language) : '—'}
                   </Text>
                 </View>
                 <View style={styles.avgCell}>
-                  <Text style={{ color: theme.colors.muted, fontSize: 11 }}>
-                    {isFa ? 'میانگین همسفر' : 'Partner avg'}
-                  </Text>
+                  <Text style={{ color: theme.colors.muted, fontSize: 11 }}>{isFa ? 'میانگین همسفر' : 'Partner avg'}</Text>
                   <Text style={{ color: theme.colors.primaryAccent, fontSize: 15, fontWeight: '700' }}>
                     {avgPartner ? formatDurationMinutes(avgPartner, language) : '—'}
                   </Text>
@@ -528,30 +507,20 @@ export default function SleepTabScreen() {
               </View>
             </SurfaceCard>
 
-            {/* Daytime Naps & Individual Bouts */}
             {night.naps.length > 0 && (
               <SurfaceCard>
                 <View style={[styles.sectionHead, isFa && { flexDirection: 'row-reverse' }]}>
                   <Coffee size={15} color={theme.colors.info} />
-                  <Text
-                    style={{
-                      color: theme.colors.primaryText,
-                      fontSize: 14.5,
-                      fontFamily: fontForLang(language, 'semibold'),
-                    }}
-                  >
+                  <Text style={{ color: theme.colors.primaryText, fontSize: 14, fontFamily: fontForLang(language, 'bold') }}>
                     {isFa ? 'چرت‌های روزانه' : 'Daytime Naps'}
                   </Text>
                 </View>
                 {night.naps.map((nap) => (
-                  <View
-                    key={nap.id}
-                    style={[styles.napRow, { borderTopColor: theme.colors.border }]}
-                  >
+                  <View key={nap.id} style={[styles.napRow, { borderTopColor: theme.colors.border }]}>
                     <Text style={{ color: theme.colors.primaryText, fontSize: 13, fontWeight: '600' }}>
                       {nap.userId === authUserId ? (isFa ? 'شما' : 'You') : partner.name}
                     </Text>
-                    <Text style={{ color: theme.colors.secondaryText, fontSize: 12.5 }}>
+                    <Text style={{ color: theme.colors.secondaryText, fontSize: 12 }}>
                       {nap.startHHmm} → {nap.isOngoing ? (isFa ? 'اکنون' : 'Now') : nap.wakeHHmm || '—'}
                     </Text>
                     <Text style={{ color: theme.colors.info, fontSize: 12.5, fontWeight: '700' }}>
@@ -561,21 +530,14 @@ export default function SleepTabScreen() {
                 ))}
               </SurfaceCard>
             )}
-
-            <Text
-              style={{
-                color: theme.colors.muted,
-                fontSize: 11.5,
-                lineHeight: 17,
-                textAlign: 'center',
-                paddingHorizontal: 10,
-                fontFamily: fontForLang(language, 'regular'),
-              }}
-            >
-              {t.sleep.disclaimer}
-            </Text>
           </>
         )}
+
+        <Text style={{ color: theme.colors.muted, fontSize: 11.5, textAlign: 'center', lineHeight: 17, paddingHorizontal: 12 }}>
+          {isFa
+            ? 'برآورد از روی سکون و خاموشی صفحه گوشی در شب است و جایگزین ابزار پزشکی نیست.'
+            : 'Estimated from overnight phone stillness — not medical sleep tracking.'}
+        </Text>
       </ScrollView>
     </View>
   );
@@ -586,80 +548,62 @@ const styles = StyleSheet.create({
   header: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 12,
+    gap: 10,
     paddingHorizontal: 16,
-    paddingBottom: 12,
+    paddingBottom: 10,
   },
-  title: { fontSize: 23, lineHeight: 29 },
-  subtitle: { fontSize: 12.5, marginTop: 2 },
-  iconBadge: {
-    width: 40,
-    height: 40,
-    borderRadius: 14,
+  title: { fontSize: 24, lineHeight: 30 },
+  switcher: {
+    flexDirection: 'row',
+    padding: 3,
+    borderRadius: 12,
+    borderWidth: 1,
+    gap: 3,
+  },
+  switchBtn: {
+    flexDirection: 'row',
     alignItems: 'center',
-    justifyContent: 'center',
+    gap: 5,
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+    borderRadius: 9,
   },
-  scrollContent: { padding: 16, gap: 14, paddingBottom: 120 },
+  scrollContent: { padding: 16, gap: 13, paddingBottom: 112 },
+  pairRow: { flexDirection: 'row', gap: 10 },
+  personTile: {
+    flex: 1,
+    borderRadius: 20,
+    borderWidth: 1,
+    padding: 14,
+  },
+  personHead: { flexDirection: 'row', alignItems: 'center', gap: 9 },
+  avatarRing: { padding: 2, borderRadius: 999, borderWidth: 1.5 },
+  stateRow: { flexDirection: 'row', alignItems: 'center', gap: 4, marginTop: 1 },
   emptyIcon: {
-    width: 56,
-    height: 56,
+    width: 58,
+    height: 58,
     borderRadius: 20,
     alignItems: 'center',
     justifyContent: 'center',
   },
-  heroRow: { flexDirection: 'row', alignItems: 'center', gap: 16 },
-  ringCenter: { position: 'absolute', alignItems: 'center', justifyContent: 'center' },
-  personMini: { flexDirection: 'row', alignItems: 'center', gap: 10 },
-  divider: { height: StyleSheet.hairlineWidth },
-  heroFoot: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 8,
-    paddingHorizontal: 12,
-    paddingVertical: 9,
-    marginTop: 14,
+  dayPill: {
+    paddingHorizontal: 13,
+    paddingVertical: 7,
+    borderRadius: 999,
+    borderWidth: 1,
   },
-  sectionHead: { flexDirection: 'row', alignItems: 'center', gap: 8, marginBottom: 12 },
-  axisLabels: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    marginBottom: 8,
-    paddingLeft: 56,
-  },
-  axisText: { fontSize: 10.5 },
-  trackBlock: { flexDirection: 'row', alignItems: 'center', gap: 10, marginBottom: 8 },
-  trackName: { width: 46, fontSize: 11.5, fontWeight: '600' },
+  sectionHead: { flexDirection: 'row', alignItems: 'center', gap: 7, marginBottom: 10 },
+  axisLabels: { flexDirection: 'row', justifyContent: 'space-between', paddingLeft: 56, marginBottom: 6 },
+  axisText: { fontSize: 10, fontWeight: '600' },
+  trackBlock: { flexDirection: 'row', alignItems: 'center', gap: 8, marginTop: 7 },
+  trackName: { width: 48, fontSize: 11.5, fontWeight: '600' },
   trackRail: { flex: 1, height: 12, borderRadius: 6, overflow: 'hidden', position: 'relative' },
   trackFill: { position: 'absolute', top: 0, bottom: 0, borderRadius: 6 },
-  barsWrap: {
-    flexDirection: 'row',
-    alignItems: 'flex-end',
-    justifyContent: 'space-around',
-    height: 110,
-    gap: 4,
-  },
-  barCol: {
-    flex: 1,
-    alignItems: 'center',
-    justifyContent: 'flex-end',
-    paddingVertical: 8,
-    gap: 6,
-  },
-  barPair: { flexDirection: 'row', alignItems: 'flex-end', gap: 3, height: 78 },
+  barsWrap: { flexDirection: 'row', alignItems: 'flex-end', justifyContent: 'space-around', height: 104 },
+  barCol: { alignItems: 'center', paddingHorizontal: 8, paddingVertical: 6, gap: 5 },
+  barPair: { flexDirection: 'row', alignItems: 'flex-end', gap: 4, height: 78 },
   bar: { width: 8, borderRadius: 4 },
-  avgRow: {
-    flexDirection: 'row',
-    marginTop: 12,
-    paddingTop: 12,
-    borderTopWidth: StyleSheet.hairlineWidth,
-  },
+  avgRow: { flexDirection: 'row', borderTopWidth: 1, marginTop: 10, paddingTop: 10 },
   avgCell: { flex: 1, alignItems: 'center', gap: 2 },
-  napRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    paddingTop: 10,
-    marginTop: 10,
-    borderTopWidth: StyleSheet.hairlineWidth,
-  },
+  napRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', borderTopWidth: 1, paddingVertical: 9 },
 });

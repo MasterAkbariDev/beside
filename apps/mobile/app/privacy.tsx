@@ -337,6 +337,11 @@ export default function PrivacyScreen() {
               {isFa ? 'لینک اشتراک موقت' : 'Temporary Share Links'}
             </Text>
           </View>
+          <Text style={{ color: theme.colors.secondaryText, fontSize: 12, marginBottom: 10 }}>
+            {isFa
+              ? 'یک لینک نقشه زنده برای دوستان یا خانواده بسازید. پس از انقضا یا لغو، فوراً غیرفعال می‌شود و هیچ تاریخچه‌ای نشان نمی‌دهد.'
+              : 'Share an interactive live map with anyone temporarily. Stops working the moment it expires or is revoked — zero history shared.'}
+          </Text>
           <View style={[styles.chipRow, { marginBottom: 10 }]}>
             {(['1h', '4h', 'eod'] as const).map((d) => (
               <SnappyPressable
@@ -450,6 +455,11 @@ export default function PrivacyScreen() {
               {isFa ? 'خروجی تاریخچه موقعیت' : 'Export Your Data'}
             </Text>
           </View>
+          <Text style={{ color: theme.colors.secondaryText, fontSize: 12, marginBottom: 10 }}>
+            {isFa
+              ? 'یک نسخه پشتیبان از تاریخچه موقعیت خودتان با فرمت استاندارد دانلود یا به اشتراک بگذارید.'
+              : 'Download or share a copy of your own recorded history in standard map formats (GPX, GeoJSON, or CSV).'}
+          </Text>
           <View style={styles.chipRow}>
             {(['gpx', 'geojson', 'csv'] as const).map((fmt) => (
               <SnappyPressable
@@ -470,9 +480,14 @@ export default function PrivacyScreen() {
           <View style={[styles.sectionHead, isFa && { flexDirection: 'row-reverse' }]}>
             <Home size={16} color={theme.colors.champagne} />
             <Text style={[styles.sectionTitle, { color: theme.colors.primaryText }]}>
-              {isFa ? 'اتصال به Home Assistant (اختیاری)' : 'Home Assistant Webhook'}
+              {isFa ? 'اتصال به خانه هوشمند (اختیاری)' : 'Home Assistant Webhook'}
             </Text>
           </View>
+          <Text style={{ color: theme.colors.secondaryText, fontSize: 12, marginBottom: 10 }}>
+            {isFa
+              ? 'اگر از خانه هوشمند (Home Assistant) استفاده می‌کنید، با رسیدن به خانه یا کم شدن شارژ به آن خبر می‌دهیم. مختصات دقیق ارسال نمی‌شود.'
+              : 'Optional automation for smart-home users (e.g. turn on lights when arriving home). Exact coordinates are never sent by default.'}
+          </Text>
           <TextInput
             value={whUrl}
             onChangeText={setWhUrl}

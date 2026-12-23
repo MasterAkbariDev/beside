@@ -217,6 +217,9 @@ func migrate(db *sql.DB) error {
 		`ALTER TABLE app_versions ADD COLUMN notify_users INTEGER NOT NULL DEFAULT 1;`,
 		`ALTER TABLE app_versions ADD COLUMN version_code INTEGER NOT NULL DEFAULT 0;`,
 		`ALTER TABLE app_versions ADD COLUMN runtime_version TEXT NOT NULL DEFAULT '';`,
+		`ALTER TABLE pair_notes ADD COLUMN font_style TEXT NOT NULL DEFAULT 'modern';`,
+		`ALTER TABLE pair_notes ADD COLUMN theme_color TEXT NOT NULL DEFAULT 'rose';`,
+		`ALTER TABLE pair_countdowns ADD COLUMN repeat TEXT NOT NULL DEFAULT 'none';`,
 	}
 	for _, s := range alterStmts {
 		_, _ = db.Exec(s)

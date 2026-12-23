@@ -81,13 +81,85 @@
       android:name=".tracking.BesideStatusWidget"
       android:enabled="true"
       android:exported="true"
-      android:label="Beside Status">
+      android:label="Beside · Live Status">
       <intent-filter>
         <action android:name="android.appwidget.action.APPWIDGET_UPDATE"/>
       </intent-filter>
       <meta-data
         android:name="android.appwidget.provider"
         android:resource="@xml/beside_status_widget_info"/>
+    </receiver>
+    <receiver
+      android:name=".tracking.BesideMapWidget"
+      android:enabled="true"
+      android:exported="true"
+      android:label="Beside · Live Map">
+      <intent-filter>
+        <action android:name="android.appwidget.action.APPWIDGET_UPDATE"/>
+      </intent-filter>
+      <meta-data
+        android:name="android.appwidget.provider"
+        android:resource="@xml/beside_map_widget_info"/>
+    </receiver>
+    <receiver
+      android:name=".tracking.BesideChatWidget"
+      android:enabled="true"
+      android:exported="true"
+      android:label="Beside · Chat Messages">
+      <intent-filter>
+        <action android:name="android.appwidget.action.APPWIDGET_UPDATE"/>
+      </intent-filter>
+      <meta-data
+        android:name="android.appwidget.provider"
+        android:resource="@xml/beside_chat_widget_info"/>
+    </receiver>
+    <receiver
+      android:name=".tracking.BesideMoodWidget"
+      android:enabled="true"
+      android:exported="true"
+      android:label="Beside · Quick Mood">
+      <intent-filter>
+        <action android:name="android.appwidget.action.APPWIDGET_UPDATE"/>
+      </intent-filter>
+      <meta-data
+        android:name="android.appwidget.provider"
+        android:resource="@xml/beside_mood_widget_info"/>
+    </receiver>
+    <receiver
+      android:name=".tracking.BesideNoteWidget"
+      android:enabled="true"
+      android:exported="true"
+      android:label="Beside · Fancy Note">
+      <intent-filter>
+        <action android:name="android.appwidget.action.APPWIDGET_UPDATE"/>
+      </intent-filter>
+      <meta-data
+        android:name="android.appwidget.provider"
+        android:resource="@xml/beside_note_widget_info"/>
+    </receiver>
+    <receiver
+      android:name=".tracking.BesideChecklistWidget"
+      android:enabled="true"
+      android:exported="true"
+      android:label="Beside · Checklist">
+      <intent-filter>
+        <action android:name="android.appwidget.action.APPWIDGET_UPDATE"/>
+      </intent-filter>
+      <meta-data
+        android:name="android.appwidget.provider"
+        android:resource="@xml/beside_checklist_widget_info"/>
+    </receiver>
+    <receiver
+      android:name=".tracking.BesideCountdownWidget"
+      android:enabled="true"
+      android:exported="true"
+      android:label="Beside · Countdowns">
+      <intent-filter>
+        <action android:name="android.appwidget.action.APPWIDGET_UPDATE"/>
+      </intent-filter>
+      <meta-data
+        android:name="android.appwidget.provider"
+        android:resource="@xml/beside_countdown_widget_info"/>
     </receiver>
     <provider
       android:name="androidx.core.content.FileProvider"

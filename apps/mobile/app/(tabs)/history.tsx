@@ -26,6 +26,7 @@ import {
   Layers,
   List,
   MapPin,
+  Moon,
   Pause,
   Play,
   Route,
@@ -36,10 +37,6 @@ import { useTheme } from '../../src/theme/ThemeProvider';
 import { useAppStore } from '../../src/stores/useAppStore';
 import { SnappyPressable } from '../../src/components/SnappyPressable';
 import { formatDurationMinutes, formatLocalDateKey } from '../../src/utils/format';
-import {
-  buildElevatedArc,
-  samplePointAt,
-} from '../../src/features/journey-history/arcGeometry';
 import {
   fontForLang,
   getTranslations,
@@ -68,6 +65,36 @@ function dateKeyFromEntry(entry: TimelineEntry): string {
     return formatLocalDateKey(new Date(ms));
   }
   return formatLocalDateKey();
+}
+
+function sampleTrailAt(coords: [number, number][], t: number): { longitude: number; latitude: number } | null {
+  if (coords.length === 0) return null;
+  if (coords.length === 1) return { longitude: coords[0][0], latitude: coords[0][1] };
+  const clamped = Math.max(0, Math.min(1, t));
+  const scaled = clamped * (coords.length - 1);
+  const idx = Math.min(coords.length - 2, Math.floor(scaled));
+  const frac = scaled - idx;
+  const a = coords[idx];
+  const b = coords[idx + 1];
+  return {
+    longitude: a[0] + (b[0] - a[0]) * frac,
+    latitude: a[1] + (b[1] - a[1]) * frac,
+  };
+}
+
+function sliceTrailAt(coords: [number, number][], t: number): [number, number][] {
+  if (coords.length < 2) return coords;
+  const clamped = Math.max(0, Math.min(1, t));
+  if (clamped <= 0) return [coords[0], coords[0]];
+  if (clamped >= 1) return coords;
+  const scaled = clamped * (coords.length - 1);
+  const idx = Math.min(coords.length - 2, Math.floor(scaled));
+  const frac = scaled - idx;
+  const head = coords.slice(0, idx + 1);
+  const a = coords[idx];
+  const b = coords[idx + 1];
+  head.push([a[0] + (b[0] - a[0]) * frac, a[1] + (b[1] - a[1]) * frac]);
+  return head;
 }
 
 export default function HistoryScreen() {
@@ -137,48 +164,44 @@ export default function HistoryScreen() {
 
   const activeEntry = visibleEntries[activeIndex] ?? null;
 
-  const arcData = useMemo(() => {
-    if (!activeEntry || activeEntry.type !== 'trip') return null;
+  const routeCoords = useMemo<[number, number][]>(() => {
+    if (!activeEntry || activeEntry.type !== 'trip') return [];
     const pts = activeEntry.routePoints ?? [];
-    if (pts.length < 2) return null;
-    return buildElevatedArc(pts[0].coordinates, pts[pts.length - 1].coordinates, 40);
+    const valid = pts
+      .filter(
+        (p) =>
+          Number.isFinite(p.coordinates.longitude) &&
+          Number.isFinite(p.coordinates.latitude),
+      )
+      .map((p): [number, number] => [p.coordinates.longitude, p.coordinates.latitude]);
+    return valid.length >= 2 ? valid : [];
   }, [activeEntry]);
 
-  const groundTrailGeoJson = useMemo(() => {
-    if (!activeEntry?.routePoints || activeEntry.routePoints.length < 2) return null;
-    return {
-      type: 'Feature' as const,
-      properties: {},
-      geometry: {
-        type: 'LineString' as const,
-        coordinates: activeEntry.routePoints.map((p) => [
-          p.coordinates.longitude,
-          p.coordinates.latitude,
-        ]),
-      },
-    };
-  }, [activeEntry]);
+  const hasRoute = routeCoords.length >= 2;
+  const isSparseRoute = routeCoords.length === 2;
 
-  const airArcGeoJson = useMemo(() => {
-    if (!arcData) return null;
+  const fullRouteGeoJson = useMemo(() => {
+    if (!hasRoute) return null;
     return {
       type: 'Feature' as const,
       properties: {},
-      geometry: { type: 'LineString' as const, coordinates: arcData.airArc },
+      geometry: { type: 'LineString' as const, coordinates: routeCoords },
     };
-  }, [arcData]);
+  }, [hasRoute, routeCoords]);
 
-  const shadowArcGeoJson = useMemo(() => {
-    if (!arcData) return null;
+  const travelledRouteGeoJson = useMemo(() => {
+    if (!hasRoute || replayProgress <= 0.005) return null;
+    const sub = sliceTrailAt(routeCoords, replayProgress);
+    if (sub.length < 2) return null;
     return {
       type: 'Feature' as const,
       properties: {},
-      geometry: { type: 'LineString' as const, coordinates: arcData.groundShadow },
+      geometry: { type: 'LineString' as const, coordinates: sub },
     };
-  }, [arcData]);
+  }, [hasRoute, routeCoords, replayProgress]);
 
   useEffect(() => {
-    if (!playing || !arcData) return;
+    if (!playing || !hasRoute) return;
     const stepMs = 40;
     const totalMs = Math.max(2500, 9000 / replaySpeed);
     const id = setInterval(() => {
@@ -192,15 +215,15 @@ export default function HistoryScreen() {
       });
     }, stepMs);
     return () => clearInterval(id);
-  }, [playing, arcData, replaySpeed]);
+  }, [playing, hasRoute, replaySpeed]);
 
   useEffect(() => {
     if (!activeEntry || !cameraRef.current) return;
-    if (arcData) {
-      const lats = arcData.airArc.map((p) => p[1]).concat(arcData.groundShadow.map((p) => p[1]));
-      const lons = arcData.airArc.map((p) => p[0]).concat(arcData.groundShadow.map((p) => p[0]));
-      const padLat = Math.max(0.004, (Math.max(...lats) - Math.min(...lats)) * 0.25);
-      const padLon = Math.max(0.004, (Math.max(...lons) - Math.min(...lons)) * 0.25);
+    if (hasRoute) {
+      const lats = routeCoords.map((p) => p[1]);
+      const lons = routeCoords.map((p) => p[0]);
+      const padLat = Math.max(0.003, (Math.max(...lats) - Math.min(...lats)) * 0.25);
+      const padLon = Math.max(0.003, (Math.max(...lons) - Math.min(...lons)) * 0.25);
       cameraRef.current.fitBounds(
         [
           Math.min(...lons) - padLon,
@@ -217,10 +240,9 @@ export default function HistoryScreen() {
         duration: 460,
       });
     }
-  }, [activeEntry, arcData]);
+  }, [activeEntry, hasRoute, routeCoords]);
 
-  const replayAirPos = arcData ? samplePointAt(arcData.airArc, replayProgress) : null;
-  const replayGroundPos = arcData ? samplePointAt(arcData.groundShadow, replayProgress) : null;
+  const replayPos = hasRoute ? sampleTrailAt(routeCoords, replayProgress) : null;
 
   const summary = useMemo(() => {
     const trips = visibleEntries.filter((e) => e.type === 'trip');
@@ -243,7 +265,7 @@ export default function HistoryScreen() {
   };
 
   const togglePlay = () => {
-    if (!arcData) return;
+    if (!hasRoute) return;
     if (replayProgress >= 0.99) setReplayProgress(0);
     setPlaying((p) => !p);
   };
@@ -395,6 +417,26 @@ export default function HistoryScreen() {
           </Text>
         </View>
 
+        <Pressable
+          onPress={() => router.push('/(tabs)/sleep')}
+          accessibilityLabel={isFa ? 'خواب و ریتم' : 'Sleep & Rhythm'}
+          style={[
+            styles.sleepShortcutBtn,
+            { backgroundColor: theme.colors.surface, borderColor: theme.colors.border },
+          ]}
+        >
+          <Moon size={14} color={theme.colors.champagne} />
+          <Text
+            style={{
+              color: theme.colors.primaryText,
+              fontSize: 11.5,
+              fontFamily: fontForLang(language, 'semibold'),
+            }}
+          >
+            {isFa ? 'خواب' : 'Sleep'}
+          </Text>
+        </Pressable>
+
         <View
           style={[
             styles.modeToggle,
@@ -430,72 +472,79 @@ export default function HistoryScreen() {
         </View>
       </View>
 
-      {/* Filters Row (horizontally scrollable so nothing wraps awkwardly) */}
-      <ScrollView
-        horizontal
-        showsHorizontalScrollIndicator={false}
-        style={{ flexGrow: 0 }}
-        contentContainerStyle={[styles.filterRow, isFa && { flexDirection: 'row-reverse' }]}
-      >
-        {(
-          [
-            { key: 'all', label: t.history.allFilter },
-            { key: 'trip', label: t.history.tripsFilter },
-            { key: 'stay', label: t.history.staysFilter },
-          ] as const
-        ).map((f) => {
-          const active = kindFilter === f.key;
-          return (
-            <Pressable
-              key={f.key}
-              onPress={() => setKindFilter(f.key)}
-              style={[
-                styles.chip,
-                {
-                  backgroundColor: active ? theme.colors.primaryAccent : theme.colors.surface,
-                  borderColor: active ? theme.colors.primaryAccent : theme.colors.border,
-                },
-              ]}
-            >
-              <Text
-                style={{
-                  color: active ? '#13111C' : theme.colors.secondaryText,
-                  fontSize: 12,
-                  fontWeight: '700',
-                }}
+      {/* Filters Row — explicit non-shrinking wrapper so labels never collapse in vertical list mode */}
+      <View style={styles.filterWrap}>
+        <ScrollView
+          horizontal
+          showsHorizontalScrollIndicator={false}
+          contentContainerStyle={[styles.filterRow, isFa && { flexDirection: 'row-reverse' }]}
+        >
+          {(
+            [
+              { key: 'all', label: t.history.allFilter || (isFa ? 'همه' : 'All') },
+              { key: 'trip', label: t.history.tripsFilter || (isFa ? 'سفرها' : 'Trips') },
+              { key: 'stay', label: t.history.staysFilter || (isFa ? 'توقف‌ها' : 'Stays') },
+            ] as const
+          ).map((f) => {
+            const active = kindFilter === f.key;
+            return (
+              <Pressable
+                key={f.key}
+                onPress={() => setKindFilter(f.key)}
+                style={[
+                  styles.chip,
+                  {
+                    backgroundColor: active ? theme.colors.primaryAccent : theme.colors.surface,
+                    borderColor: active ? theme.colors.primaryAccent : theme.colors.border,
+                  },
+                ]}
               >
-                {f.label}
-              </Text>
-            </Pressable>
-          );
-        })}
-        {dateTabs.map((dt) => {
-          const active = selectedDateKey === dt.key;
-          return (
-            <Pressable
-              key={dt.key}
-              onPress={() => setSelectedDateKey(dt.key)}
-              style={[
-                styles.chip,
-                {
-                  backgroundColor: active ? theme.colors.secondaryAccentSubtle : theme.colors.surface,
-                  borderColor: active ? theme.colors.secondaryAccent : theme.colors.border,
-                },
-              ]}
-            >
-              <Text
-                style={{
-                  color: active ? theme.colors.secondaryAccent : theme.colors.muted,
-                  fontSize: 11.5,
-                  fontWeight: '600',
-                }}
+                <Text
+                  numberOfLines={1}
+                  style={[
+                    styles.chipText,
+                    {
+                      color: active ? '#13111C' : theme.colors.primaryText,
+                      fontFamily: fontForLang(language, 'bold'),
+                    },
+                  ]}
+                >
+                  {f.label}
+                </Text>
+              </Pressable>
+            );
+          })}
+          {dateTabs.map((dt) => {
+            const active = selectedDateKey === dt.key;
+            return (
+              <Pressable
+                key={dt.key}
+                onPress={() => setSelectedDateKey(dt.key)}
+                style={[
+                  styles.chip,
+                  {
+                    backgroundColor: active ? theme.colors.secondaryAccentSubtle : theme.colors.surface,
+                    borderColor: active ? theme.colors.secondaryAccent : theme.colors.border,
+                  },
+                ]}
               >
-                {dt.label}
-              </Text>
-            </Pressable>
-          );
-        })}
-      </ScrollView>
+                <Text
+                  numberOfLines={1}
+                  style={[
+                    styles.chipText,
+                    {
+                      color: active ? theme.colors.secondaryAccent : theme.colors.secondaryText,
+                      fontFamily: fontForLang(language, 'semibold'),
+                    },
+                  ]}
+                >
+                  {dt.label}
+                </Text>
+              </Pressable>
+            );
+          })}
+        </ScrollView>
+      </View>
 
       {visibleEntries.length === 0 ? (
         <View style={styles.emptyWrap}>
@@ -559,83 +608,68 @@ export default function HistoryScreen() {
                         ],
                         zoom: 14,
                       }
-                    : arcData
+                    : hasRoute
                       ? {
-                          center: [arcData.origin.longitude, arcData.origin.latitude],
+                          center: routeCoords[0],
                           zoom: 13,
                         }
                       : { center: [0, 20], zoom: 1.5 }
                 }
               />
 
-              {shadowArcGeoJson ? (
-                <GeoJSONSource id="hist-shadow-arc" data={shadowArcGeoJson}>
+              {fullRouteGeoJson ? (
+                <GeoJSONSource id="hist-full-route" data={fullRouteGeoJson}>
                   <Layer
-                    id="hist-shadow-blur"
+                    id="hist-full-route-casing"
                     type="line"
                     paint={{
-                      'line-color': '#000000',
-                      'line-opacity': 0.36,
-                      'line-width': 10,
-                      'line-blur': 4,
+                      'line-color': '#13111C',
+                      'line-opacity': 0.5,
+                      'line-width': 7,
                     }}
                   />
                   <Layer
-                    id="hist-shadow-core"
-                    type="line"
-                    paint={{
-                      'line-color': '#000000',
-                      'line-opacity': 0.25,
-                      'line-width': 4,
-                      'line-dasharray': [2, 2],
-                    }}
-                  />
-                </GeoJSONSource>
-              ) : null}
-
-              {groundTrailGeoJson ? (
-                <GeoJSONSource id="hist-ground-trail" data={groundTrailGeoJson}>
-                  <Layer
-                    id="hist-ground-trail-line"
+                    id="hist-full-route-line"
                     type="line"
                     paint={{
                       'line-color': theme.colors.secondaryAccent,
-                      'line-opacity': 0.45,
-                      'line-width': 3,
+                      'line-opacity': replayProgress > 0.01 ? 0.35 : 0.92,
+                      'line-width': 4,
+                      ...(isSparseRoute ? { 'line-dasharray': [2, 2] } : {}),
                     }}
                   />
                 </GeoJSONSource>
               ) : null}
 
-              {airArcGeoJson ? (
-                <GeoJSONSource id="hist-air-arc" data={airArcGeoJson}>
+              {travelledRouteGeoJson ? (
+                <GeoJSONSource id="hist-travelled-route" data={travelledRouteGeoJson}>
                   <Layer
-                    id="hist-air-glow"
+                    id="hist-travelled-glow"
                     type="line"
                     paint={{
                       'line-color': theme.colors.primaryAccent,
                       'line-opacity': 0.32,
-                      'line-width': 11,
-                      'line-blur': 4,
+                      'line-width': 10,
+                      'line-blur': 3,
                     }}
                   />
                   <Layer
-                    id="hist-air-core"
+                    id="hist-travelled-line"
                     type="line"
                     paint={{
                       'line-color': theme.colors.primaryAccent,
                       'line-opacity': 1,
-                      'line-width': 3.5,
+                      'line-width': 4,
                     }}
                   />
                 </GeoJSONSource>
               ) : null}
 
-              {arcData ? (
+              {hasRoute ? (
                 <>
                   <Marker
                     id="hist-origin"
-                    lngLat={[arcData.origin.longitude, arcData.origin.latitude]}
+                    lngLat={routeCoords[0]}
                   >
                     <View
                       style={[
@@ -646,7 +680,7 @@ export default function HistoryScreen() {
                   </Marker>
                   <Marker
                     id="hist-dest"
-                    lngLat={[arcData.destination.longitude, arcData.destination.latitude]}
+                    lngLat={routeCoords[routeCoords.length - 1]}
                   >
                     <View
                       style={[
@@ -673,24 +707,16 @@ export default function HistoryScreen() {
                 </Marker>
               ) : null}
 
-              {replayGroundPos ? (
+              {replayPos && replayProgress > 0.005 ? (
                 <Marker
-                  id="hist-replay-shadow"
-                  lngLat={[replayGroundPos.longitude, replayGroundPos.latitude]}
-                >
-                  <View style={styles.replayShadowDot} />
-                </Marker>
-              ) : null}
-              {replayAirPos ? (
-                <Marker
-                  id="hist-replay-air"
-                  lngLat={[replayAirPos.longitude, replayAirPos.latitude]}
+                  id="hist-replay-marker"
+                  lngLat={[replayPos.longitude, replayPos.latitude]}
                 >
                   <View
                     style={[
                       styles.replayAirOrb,
                       {
-                        backgroundColor: theme.colors.champagne,
+                        backgroundColor: theme.colors.primaryAccent,
                         borderColor: '#FFFFFF',
                       },
                     ]}
@@ -711,7 +737,7 @@ export default function HistoryScreen() {
               </Text>
             </View>
 
-            {arcData ? (
+            {hasRoute ? (
               <View style={[styles.replayBar, { backgroundColor: 'rgba(19, 17, 28, 0.88)', borderColor: 'rgba(255,255,255,0.12)' }]}>
                 <SnappyPressable
                   onPress={togglePlay}
@@ -799,6 +825,15 @@ const styles = StyleSheet.create({
     paddingBottom: 10,
   },
   title: { fontSize: 23, lineHeight: 29 },
+  sleepShortcutBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    paddingHorizontal: 10,
+    height: 36,
+    borderRadius: 12,
+    borderWidth: 1,
+  },
   modeToggle: {
     flexDirection: 'row',
     padding: 3,
@@ -813,17 +848,33 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
   },
+  filterWrap: {
+    height: 44,
+    flexShrink: 0,
+    flexGrow: 0,
+    justifyContent: 'center',
+  },
   filterRow: {
     flexDirection: 'row',
+    alignItems: 'center',
     gap: 7,
     paddingHorizontal: 16,
-    paddingBottom: 10,
+    height: 44,
   },
   chip: {
-    paddingHorizontal: 12,
-    paddingVertical: 6,
+    height: 32,
+    flexShrink: 0,
+    paddingHorizontal: 13,
     borderRadius: 999,
     borderWidth: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  chipText: {
+    fontSize: 12,
+    lineHeight: 16,
+    includeFontPadding: false,
+    textAlignVertical: 'center',
   },
   emptyWrap: { flex: 1, padding: 16, justifyContent: 'center' },
   emptyCard: {

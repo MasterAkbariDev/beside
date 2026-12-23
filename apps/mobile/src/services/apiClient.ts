@@ -497,10 +497,15 @@ export async function apiSendPoke(
   return { ok: false, error: data.error || 'Could not send nudge' };
 }
 
+export type NoteFontStyle = 'love' | 'serif' | 'modern' | 'mono';
+export type NoteThemeColor = 'rose' | 'gold' | 'mint' | 'ocean' | 'berry' | 'cream';
+
 export interface StickyNoteData {
   text: string;
   updatedBy: string;
   updatedAt: string;
+  fontStyle?: NoteFontStyle;
+  themeColor?: NoteThemeColor;
 }
 
 export async function apiGetStickyNote(
@@ -518,6 +523,8 @@ export async function apiPutStickyNote(
   baseUrl: string,
   accessToken: string,
   text: string,
+  fontStyle: NoteFontStyle = 'modern',
+  themeColor: NoteThemeColor = 'rose',
 ): Promise<StickyNoteData | null> {
   const res = await fetch(`${baseUrl}/v1/notes/sticky`, {
     method: 'PUT',
@@ -525,7 +532,7 @@ export async function apiPutStickyNote(
       'Content-Type': 'application/json',
       Authorization: `Bearer ${accessToken}`,
     },
-    body: JSON.stringify({ text }),
+    body: JSON.stringify({ text, fontStyle, themeColor }),
   });
   if (!res.ok) return null;
   return (await res.json()) as StickyNoteData;
@@ -536,6 +543,7 @@ export interface CountdownItem {
   title: string;
   targetAt: string;
   emoji: string;
+  repeat?: 'none' | 'yearly';
   createdBy: string;
   createdAt: string;
 }
@@ -555,7 +563,7 @@ export async function apiListCountdowns(
 export async function apiCreateCountdown(
   baseUrl: string,
   accessToken: string,
-  payload: { title: string; targetAt: string; emoji: string },
+  payload: { title: string; targetAt: string; emoji: string; repeat?: 'none' | 'yearly' },
 ): Promise<CountdownItem | null> {
   const res = await fetch(`${baseUrl}/v1/countdowns`, {
     method: 'POST',

@@ -2,9 +2,9 @@
 
 ## Version identifiers
 
-The Android display version is `1.0.6` and its version code is `8`. The code remains above the previous code `7` so an installed build can be upgraded with the same signing identity.
+The Android display version is `1.0.8` and its version code is `10`. The code remains above the previous code `9` so an installed build can be upgraded with the same signing identity.
 
-The native OTA runtime is `1.0.6-native.8`. It combines the display version and Android version code. This prevents a bundle built for an older native runtime from being loaded by this APK. Increase the Android version code and rebuild whenever native compatibility changes.
+The native OTA runtime is `1.0.8-native.10`. It combines the display version and Android version code. This prevents a bundle built for an older native runtime from being loaded by this APK. Increase the Android version code and rebuild whenever native compatibility changes.
 
 ## Reset server release records
 
@@ -21,19 +21,19 @@ rm -rf -- ./ota
 rm -f -- ./downloads/beside-latest.apk
 ```
 
-4. Start the server again. Upload the new APK using the admin versions page, then publish an APK version record with version `1.0.6`, build code `8`, and the download URL `https://YOUR-DOMAIN/downloads/beside-latest.apk`. Uploading the APK and publishing the record are separate actions.
-5. Check `GET /v1/app/version`. It should report `1.0.6` and the new download URL. Check `GET /v1/ota/latest?runtimeVersion=1.0.6-native.8`. It should report `hasUpdate: false` until a compatible OTA is published.
+4. Start the server again. Upload the new APK using the admin versions page, then publish an APK version record with version `1.0.8`, build code `10`, and the download URL `https://YOUR-DOMAIN/downloads/beside-latest.apk`. Uploading the APK and publishing the record are separate actions.
+5. Check `GET /v1/app/version`. It should report `1.0.8` and the new download URL. Check `GET /v1/ota/latest?runtimeVersion=1.0.8-native.10`. It should report `hasUpdate: false` until a compatible OTA is published.
 
 Removing server files does not remove bundles already stored on phones. Installing the new APK changes the native runtime and causes the loader to discard an incompatible stored bundle.
 
 ## Publish a future JavaScript update
 
-Only JavaScript changes compatible with this native build can use OTA. Native code, Android resources, icons, and new bundled assets require a new APK. Run `node tools/verify-ota-eligibility.mjs` before releasing. Publish a distinct OTA version attached to the APK version such as `1.0.6-ota.1` for the `1.0.6-native.8` runtime.
+Only JavaScript changes compatible with this native build can use OTA. Native code, Android resources, icons, and new bundled assets require a new APK. Run `node tools/verify-ota-eligibility.mjs` before releasing. Publish a distinct OTA version attached to the APK version such as `1.0.8-ota.1` for the `1.0.8-native.10` runtime.
 
 From the repository root, use `tools/Publish-BesideOta.ps1` with the update version, notes, server URL and the server’s administrator secret. The script derives the runtime from `apps/mobile/app.json` unless `-RuntimeVersion` is supplied.
 
 ```powershell
-.\tools\Publish-BesideOta.ps1 -Version "1.0.6-ota.1" -Notes "Describe the update" -ServerUrl "https://YOUR-DOMAIN" -AdminSecret $env:BESIDE_ADMIN_SECRET
+.\tools\Publish-BesideOta.ps1 -Version "1.0.8-ota.1" -Notes "Describe the update" -ServerUrl "https://YOUR-DOMAIN" -AdminSecret $env:BESIDE_ADMIN_SECRET
 ```
 
 The script uploads immediately. Confirm the target server and runtime before running it. The app can download a compatible update and apply it from its update settings.
