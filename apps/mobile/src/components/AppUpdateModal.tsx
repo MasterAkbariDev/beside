@@ -1,7 +1,7 @@
 import React from 'react';
-import { Modal, StyleSheet, Text, View } from 'react-native';
+import { Modal, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { useRouter } from 'expo-router';
-import { Download, Sparkles } from 'lucide-react-native';
+import { Download, Sparkles, X } from 'lucide-react-native';
 import { useTheme } from '../theme/ThemeProvider';
 import { formatBytes } from '../utils/semver';
 import { SnappyPressable } from './SnappyPressable';
@@ -49,6 +49,20 @@ export function AppUpdateModal({
             },
           ]}
         >
+          {!isForced ? (
+            <Pressable
+              onPress={onDismiss}
+              hitSlop={10}
+              accessibilityLabel="Close update dialog"
+              style={[
+                styles.closeBtn,
+                { backgroundColor: theme.colors.surface, borderColor: theme.colors.border },
+              ]}
+            >
+              <X size={16} color={theme.colors.secondaryText} />
+            </Pressable>
+          ) : null}
+
           <View
             style={[
               styles.iconBadge,
@@ -84,9 +98,22 @@ export function AppUpdateModal({
             ) : null}
           </View>
 
-          <Text style={[styles.notes, { color: theme.colors.secondaryText }]}>
-            {releaseNotes || 'A newer version of Beside is ready with improvements and fixes.'}
-          </Text>
+          {/* Scrollable patch notes box so long release notes never push buttons off-screen */}
+          <ScrollView
+            style={[
+              styles.notesScroll,
+              {
+                backgroundColor: theme.colors.surface,
+                borderColor: theme.colors.border,
+              },
+            ]}
+            contentContainerStyle={styles.notesContent}
+            showsVerticalScrollIndicator
+          >
+            <Text style={[styles.notes, { color: theme.colors.secondaryText }]}>
+              {releaseNotes || 'A newer version of Beside is ready with improvements and fixes.'}
+            </Text>
+          </ScrollView>
 
           <View style={styles.actions}>
             {!isForced ? (
@@ -136,32 +163,47 @@ export function AppUpdateModal({
 const styles = StyleSheet.create({
   backdrop: {
     flex: 1,
-    backgroundColor: 'rgba(8, 7, 12, 0.72)',
+    backgroundColor: 'rgba(8, 7, 12, 0.76)',
     justifyContent: 'center',
     alignItems: 'center',
-    padding: 24,
+    paddingHorizontal: 20,
+    paddingVertical: 32,
   },
   card: {
     width: '100%',
-    maxWidth: 360,
+    maxWidth: 380,
+    maxHeight: '82%',
     borderRadius: 24,
     borderWidth: 1,
-    padding: 22,
+    padding: 20,
     alignItems: 'center',
-    gap: 12,
+    gap: 10,
+    position: 'relative',
+  },
+  closeBtn: {
+    position: 'absolute',
+    top: 14,
+    right: 14,
+    width: 30,
+    height: 30,
+    borderRadius: 15,
+    borderWidth: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+    zIndex: 5,
   },
   iconBadge: {
-    width: 52,
-    height: 52,
+    width: 50,
+    height: 50,
     borderRadius: 16,
     alignItems: 'center',
     justifyContent: 'center',
-    marginBottom: 2,
   },
   title: {
-    fontSize: 19,
+    fontSize: 18.5,
     fontWeight: '700',
     textAlign: 'center',
+    paddingHorizontal: 24,
   },
   versionPill: {
     flexDirection: 'row',
@@ -171,17 +213,28 @@ const styles = StyleSheet.create({
     borderRadius: 999,
     borderWidth: 1,
   },
+  notesScroll: {
+    width: '100%',
+    maxHeight: 280,
+    flexShrink: 1,
+    borderRadius: 14,
+    borderWidth: 1,
+  },
+  notesContent: {
+    paddingHorizontal: 13,
+    paddingVertical: 11,
+  },
   notes: {
-    fontSize: 13.5,
+    fontSize: 13,
     lineHeight: 20,
-    textAlign: 'center',
-    marginVertical: 4,
+    textAlign: 'left',
   },
   actions: {
     flexDirection: 'row',
     gap: 10,
     width: '100%',
-    marginTop: 6,
+    marginTop: 4,
+    flexShrink: 0,
   },
   btn: {
     flexDirection: 'row',

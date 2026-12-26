@@ -790,7 +790,7 @@ class BesideTrackingModule(
 
   @ReactMethod
   fun cancelApkDownload(promise: Promise) {
-    BesideApkUpdater.cancel()
+    BesideApkUpdater.cancel(reactApplicationContext)
     promise.resolve(true)
   }
 
@@ -816,7 +816,7 @@ class BesideTrackingModule(
 
   @ReactMethod
   fun getApkDownloadState(promise: Promise) {
-    promise.resolve(BesideApkUpdater.snapshotMap())
+    promise.resolve(BesideApkUpdater.snapshotMap(reactApplicationContext))
   }
 
   @ReactMethod

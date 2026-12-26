@@ -188,6 +188,30 @@ class BesideLocationService : Service() {
       startForeground(NOTIFICATION_ID, notification)
     }
 
+    if (intent?.action == ACTION_CANCEL_APK_DOWNLOAD) {
+      BesideApkUpdater.cancel(applicationContext)
+      return START_STICKY
+    }
+
+    if (intent?.action == ACTION_DOWNLOAD_APK) {
+      val url = intent.getStringExtra("downloadUrl").orEmpty()
+      val ver = intent.getStringExtra("version").orEmpty()
+      val sha = intent.getStringExtra("expectedSha256").orEmpty()
+      val sz = intent.getLongExtra("expectedSizeBytes", 0L)
+      if (url.isNotBlank() && ver.isNotBlank()) {
+        BesideApkUpdater.runDownloadWorker(
+          appCtx = applicationContext,
+          reactContext = null,
+          downloadUrl = url,
+          version = ver,
+          expectedSha256 = sha,
+          expectedSizeBytes = sz
+        )
+      }
+      startPeriodicLoop()
+      return START_STICKY
+    }
+
     if (intent?.action == ACTION_SYNC_NOW) {
       executor.execute { runSingleSyncCycle(applicationContext, ::motionMonitor.isInitialized && motionMonitor.isMoving()) }
     } else {
@@ -316,6 +340,8 @@ class BesideLocationService : Service() {
     const val NOTIFICATION_ID = 4041
     const val ACTION_STOP = "com.beside.app.tracking.STOP"
     const val ACTION_SYNC_NOW = "com.beside.app.tracking.SYNC_NOW"
+    const val ACTION_DOWNLOAD_APK = "com.beside.app.tracking.DOWNLOAD_APK"
+    const val ACTION_CANCEL_APK_DOWNLOAD = "com.beside.app.tracking.CANCEL_APK_DOWNLOAD"
     private const val STATIONARY_UPLOAD_INTERVAL_MS = 10 * 60_000L
 
     @Volatile

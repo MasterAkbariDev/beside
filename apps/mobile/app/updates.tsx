@@ -112,18 +112,31 @@ export default function UpdatesScreen() {
     }
   }, [serverBaseUrl]);
 
-  // Subscribe to native resumable APK updater progress events.
+  // Subscribe to native progress events AND poll cross-process download state
+  // so updates running in :tracking stay live even after switching/reopening Beside.
   useEffect(() => {
-    getNativeApkDownloadState()
-      .then((snap) => {
-        if (snap && snap.state && snap.state !== 'idle') {
-          setApkProgress(snap);
-        }
-      })
-      .catch(() => {});
-    return subscribeApkUpdateProgress((evt) => {
+    const syncSnap = () => {
+      getNativeApkDownloadState()
+        .then((snap) => {
+          if (snap && snap.state && snap.state !== 'idle') {
+            setApkProgress(snap);
+          }
+        })
+        .catch(() => {});
+    };
+    syncSnap();
+    const unsub = subscribeApkUpdateProgress((evt) => {
       setApkProgress(evt);
     });
+    const poll = setInterval(syncSnap, 650);
+    const appSub = AppState.addEventListener('change', (next) => {
+      if (next === 'active') syncSnap();
+    });
+    return () => {
+      unsub();
+      clearInterval(poll);
+      appSub.remove();
+    };
   }, []);
 
   // Automatically resume installing once user returns from "Install unknown apps" settings.
@@ -179,6 +192,7 @@ export default function UpdatesScreen() {
     apkProgress.state === 'downloading' ||
     apkProgress.state === 'reconnecting' ||
     apkProgress.state === 'verifying';
+  const isReadyToInstall = (apkProgress.state as string) === 'ready_to_install';
 
   const startApkUpdate = useCallback(async () => {
     if (!updateInfo.downloadUrl) {
@@ -263,17 +277,19 @@ export default function UpdatesScreen() {
           ? 'Verifying'
           : apkProgress.state === 'permission_required'
             ? 'Permission Needed'
-            : apkProgress.state === 'installing'
-              ? 'Installing'
-              : downloadingQuick
-                ? 'Updating…'
-                : hasFullUpdate
-                  ? updateInfo.isForced
-                    ? 'Required'
-                    : 'Update Available'
-                  : hasPending
-                    ? 'Ready to Apply'
-                    : 'Up to Date';
+            : isReadyToInstall
+              ? 'Ready to Install'
+              : apkProgress.state === 'installing'
+                ? 'Installing'
+                : downloadingQuick
+                  ? 'Updating…'
+                  : hasFullUpdate
+                    ? updateInfo.isForced
+                      ? 'Required'
+                      : 'Update Available'
+                    : hasPending
+                      ? 'Ready to Apply'
+                      : 'Up to Date';
 
   const pillTone =
     apkProgress.state === 'error' || (hasFullUpdate && updateInfo.isForced)
@@ -373,11 +389,13 @@ export default function UpdatesScreen() {
                             ? 'Verifying SHA-256…'
                             : apkProgress.state === 'permission_required'
                               ? 'Allow Install Permission'
-                              : apkProgress.state === 'installing'
-                                ? 'Launching Installer…'
-                                : apkProgress.state === 'cancelled'
-                                  ? 'Download Paused'
-                                  : 'Download Failed'}
+                              : isReadyToInstall
+                                ? 'Ready to Install'
+                                : apkProgress.state === 'installing'
+                                  ? 'Launching Installer…'
+                                  : apkProgress.state === 'cancelled'
+                                    ? 'Download Paused'
+                                    : 'Download Failed'}
                 </Text>
                 {apkProgress.state === 'downloading' || apkProgress.state === 'reconnecting' ? (
                   <Text style={{ color: theme.colors.primaryAccent, fontSize: 12, fontWeight: '700' }}>
@@ -396,13 +414,13 @@ export default function UpdatesScreen() {
                   style={[
                     styles.progressFill,
                     {
-                      width: `${apkProgress.state === 'verifying' || apkProgress.state === 'installing' || apkProgress.state === 'permission_required' ? 100 : progressPct}%`,
+                      width: `${apkProgress.state === 'verifying' || apkProgress.state === 'installing' || apkProgress.state === 'permission_required' || isReadyToInstall ? 100 : progressPct}%`,
                       backgroundColor:
                         apkProgress.state === 'error'
                           ? theme.colors.danger
                           : apkProgress.state === 'reconnecting'
                             ? theme.colors.champagne
-                            : apkProgress.state === 'installing' || apkProgress.state === 'verifying'
+                            : apkProgress.state === 'installing' || apkProgress.state === 'verifying' || isReadyToInstall
                               ? '#72D6B0'
                               : theme.colors.primaryAccent,
                     },
@@ -455,6 +473,23 @@ export default function UpdatesScreen() {
                   <ShieldCheck size={16} color="#121016" />
                   <Text style={{ color: '#121016', fontWeight: '700', fontSize: 14 }}>
                     Allow App Installs &amp; Continue
+                  </Text>
+                </SnappyPressable>
+              ) : isReadyToInstall ? (
+                <SnappyPressable
+                  onPress={onGrantAndInstall}
+                  style={[
+                    styles.btn,
+                    {
+                      backgroundColor: '#72D6B0',
+                      borderColor: '#72D6B0',
+                      borderRadius: theme.radii.card,
+                    },
+                  ]}
+                >
+                  <Download size={16} color="#0D1418" />
+                  <Text style={{ color: '#0D1418', fontWeight: '700', fontSize: 14 }}>
+                    Install v{apkProgress.version || updateInfo.latestVersion} Now
                   </Text>
                 </SnappyPressable>
               ) : isApkActive ? (
