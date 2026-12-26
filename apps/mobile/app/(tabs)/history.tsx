@@ -314,18 +314,45 @@ export default function HistoryScreen() {
               <PlaceIllustration category="custom" size={18} />
             )}
           </View>
-          <View style={{ flex: 1, gap: 2 }}>
-            <Text
-              numberOfLines={1}
-              style={{
-                color: theme.colors.primaryText,
-                fontSize: 14.5,
-                fontFamily: fontForLang(language, active ? 'bold' : 'semibold'),
-                textAlign: isFa ? 'right' : 'left',
-              }}
-            >
-              {item.title}
-            </Text>
+          <View style={{ flex: 1, gap: 3 }}>
+            {isTrip && item.originName && item.destinationName ? (
+              <View style={{ gap: 1 }}>
+                <Text
+                  style={{
+                    color: theme.colors.primaryText,
+                    fontSize: 13.5,
+                    lineHeight: 19,
+                    fontFamily: fontForLang(language, active ? 'bold' : 'semibold'),
+                    textAlign: isFa ? 'right' : 'left',
+                  }}
+                >
+                  {item.originName}
+                </Text>
+                <Text
+                  style={{
+                    color: theme.colors.primaryText,
+                    fontSize: 13.5,
+                    lineHeight: 19,
+                    fontFamily: fontForLang(language, active ? 'bold' : 'semibold'),
+                    textAlign: isFa ? 'right' : 'left',
+                  }}
+                >
+                  {isFa ? '← ' : '→ '}{item.destinationName}
+                </Text>
+              </View>
+            ) : (
+              <Text
+                style={{
+                  color: theme.colors.primaryText,
+                  fontSize: 14,
+                  lineHeight: 20,
+                  fontFamily: fontForLang(language, active ? 'bold' : 'semibold'),
+                  textAlign: isFa ? 'right' : 'left',
+                }}
+              >
+                {item.title}
+              </Text>
+            )}
             <Text
               style={{
                 color: theme.colors.secondaryText,

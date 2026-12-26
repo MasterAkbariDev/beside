@@ -18,6 +18,14 @@ import { StatusPill } from '../../src/components/StatusPill';
 
 const SPEEDS = [1, 2, 4] as const;
 
+function formatRegularTime(val: string | undefined): string {
+  if (!val) return '—';
+  if (val.length <= 5 && val.includes(':')) return val;
+  const d = new Date(val);
+  if (Number.isNaN(d.getTime())) return val;
+  return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+}
+
 export default function JourneyReplayScreen() {
   const { id } = useLocalSearchParams<{ id: string }>();
   const router = useRouter();
@@ -207,15 +215,16 @@ export default function JourneyReplayScreen() {
         <Pressable onPress={() => router.back()} hitSlop={8}>
           <ArrowLeft size={20} color={theme.colors.primaryText} />
         </Pressable>
-        <View style={{ flex: 1 }}>
+        <View style={{ flex: 1, gap: 2 }}>
           <Text
             style={[styles.tripTitle, { color: theme.colors.primaryText }]}
-            numberOfLines={1}
           >
-            {trip.title}
+            {trip.originName && trip.destinationName
+              ? `${trip.originName} → ${trip.destinationName}`
+              : trip.title}
           </Text>
           <Text style={[styles.tripSub, { color: theme.colors.secondaryText }]}>
-            {trip.startTime} – {trip.endTime} • {trip.distanceKm} km
+            {formatRegularTime(trip.startTime)} – {formatRegularTime(trip.endTime)} • {trip.distanceKm} km
           </Text>
         </View>
         <StatusPill label={trip.transportMode ?? 'unknown'} tone="secondary" />
@@ -226,7 +235,7 @@ export default function JourneyReplayScreen() {
         <SurfaceCard elevated>
           <View style={styles.telemetryRow}>
             <Text style={[styles.timeText, { color: theme.colors.primaryAccent }]}>
-              {currentPoint.timestamp}
+              {formatRegularTime(currentPoint.timestamp)}
             </Text>
             <Text style={[styles.speedMeta, { color: theme.colors.secondaryText }]}>
               {typeof currentPoint.speedMps === 'number' && Number.isFinite(currentPoint.speedMps)
