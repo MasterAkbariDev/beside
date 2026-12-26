@@ -23,6 +23,7 @@ import { apiGetOtaLatest } from '../src/services/apiClient';
 import {
   ApkUpdateProgressEvent,
   cancelNativeApkUpdate,
+  clearNativeCachedApk,
   canInstallUnknownApps,
   downloadAndApplyNativeOta,
   getNativeApkDownloadState,
@@ -192,7 +193,7 @@ export default function UpdatesScreen() {
     apkProgress.state === 'downloading' ||
     apkProgress.state === 'reconnecting' ||
     apkProgress.state === 'verifying';
-  const isReadyToInstall = (apkProgress.state as string) === 'ready_to_install';
+  const isReadyToInstall = apkProgress.state === 'ready_to_install';
 
   const startApkUpdate = useCallback(async () => {
     if (!updateInfo.downloadUrl) {
@@ -217,6 +218,11 @@ export default function UpdatesScreen() {
       });
     }
   }, [updateInfo]);
+
+  const onRedownload = useCallback(async () => {
+    await clearNativeCachedApk();
+    await startApkUpdate();
+  }, [startApkUpdate]);
 
   useEffect(() => {
     if (
@@ -476,22 +482,43 @@ export default function UpdatesScreen() {
                   </Text>
                 </SnappyPressable>
               ) : isReadyToInstall ? (
-                <SnappyPressable
-                  onPress={onGrantAndInstall}
-                  style={[
-                    styles.btn,
-                    {
-                      backgroundColor: '#72D6B0',
-                      borderColor: '#72D6B0',
-                      borderRadius: theme.radii.card,
-                    },
-                  ]}
-                >
-                  <Download size={16} color="#0D1418" />
-                  <Text style={{ color: '#0D1418', fontWeight: '700', fontSize: 14 }}>
-                    Install v{apkProgress.version || updateInfo.latestVersion} Now
-                  </Text>
-                </SnappyPressable>
+                <View style={{ gap: 8 }}>
+                  <SnappyPressable
+                    onPress={onGrantAndInstall}
+                    style={[
+                      styles.btn,
+                      {
+                        backgroundColor: '#72D6B0',
+                        borderColor: '#72D6B0',
+                        borderRadius: theme.radii.card,
+                      },
+                    ]}
+                  >
+                    <Download size={16} color="#0D1418" />
+                    <Text style={{ color: '#0D1418', fontWeight: '700', fontSize: 14 }}>
+                      Install v{apkProgress.version || updateInfo.latestVersion} Now
+                    </Text>
+                  </SnappyPressable>
+                  {hasFullUpdate ? (
+                    <Pressable
+                      onPress={onRedownload}
+                      style={[
+                        styles.btn,
+                        {
+                          backgroundColor: 'transparent',
+                          borderColor: theme.colors.border,
+                          borderRadius: theme.radii.card,
+                          paddingVertical: 10,
+                        },
+                      ]}
+                    >
+                      <RefreshCw size={14} color={theme.colors.secondaryText} />
+                      <Text style={{ color: theme.colors.secondaryText, fontWeight: '600', fontSize: 13 }}>
+                        Re-download Update
+                      </Text>
+                    </Pressable>
+                  ) : null}
+                </View>
               ) : isApkActive ? (
                 <SnappyPressable
                   onPress={onCancel}

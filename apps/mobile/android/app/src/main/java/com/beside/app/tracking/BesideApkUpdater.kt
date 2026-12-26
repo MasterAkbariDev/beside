@@ -69,8 +69,20 @@ object BesideApkUpdater {
   private fun cancelFlagFile(context: Context): File =
     File(context.applicationContext.filesDir, "beside_apk_download.cancel")
 
-  private fun safeName(version: String): String =
-    version.replace(Regex("[^a-zA-Z0-9._-]+"), "_").ifBlank { "latest" }
+  private fun safeName(version: String, sha256: String = ""): String {
+    val ver = version.replace(Regex("[^a-zA-Z0-9._-]+"), "_").ifBlank { "latest" }
+    val tag = sha256.trim().lowercase().replace(Regex("[^a-f0-9]+"), "").take(8)
+    return if (tag.isNotBlank()) "$ver-$tag" else ver
+  }
+
+  fun clearCachedUpdate(context: Context) {
+    try {
+      updatesDir(context).listFiles()?.forEach { f ->
+        try { f.delete() } catch (_: Exception) {}
+      }
+      lastFilePath = ""
+    } catch (_: Exception) {}
+  }
 
   fun cancel(context: Context? = null) {
     cancelled.set(true)
@@ -391,6 +403,15 @@ object BesideApkUpdater {
     return digest.digest().joinToString("") { "%02x".format(it) }
   }
 
+  private fun isValidApkArchive(context: Context, file: File): Boolean {
+    return try {
+      val info = context.packageManager.getPackageArchiveInfo(file.absolutePath, 0)
+      info != null && info.packageName == context.packageName
+    } catch (_: Exception) {
+      false
+    }
+  }
+
   private fun parseTotalFromContentRange(header: String?): Long {
     if (header.isNullOrBlank()) return 0L
     val slash = header.lastIndexOf('/')
@@ -460,14 +481,16 @@ object BesideApkUpdater {
       } catch (_: Exception) { null }
 
       val dir = updatesDir(appCtx)
-      val safeVer = safeName(version)
+      val safeVer = safeName(version, expectedSha256)
       val finalFile = File(dir, "beside-update-$safeVer.apk")
       val partFile = File(dir, "beside-update-$safeVer.apk.part")
+      val validatorFile = File(dir, "beside-update-$safeVer.validator")
 
       try {
         // Reuse completed verified APK if already on disk.
         if (finalFile.exists() && finalFile.length() > 0L) {
-          val matches = expectedSha256.isBlank() || sha256Hex(finalFile).equals(expectedSha256.trim(), ignoreCase = true)
+          val matches = (expectedSha256.isBlank() || sha256Hex(finalFile).equals(expectedSha256.trim(), ignoreCase = true)) &&
+            isValidApkArchive(appCtx, finalFile)
           if (matches) {
             finishWithVerifiedApk(appCtx, reactContext, finalFile, version, 1)
             return@Thread
@@ -476,9 +499,9 @@ object BesideApkUpdater {
           }
         }
 
-        // Remove stale update files for other versions.
+        // Remove stale update files for other versions or previous builds of the same version.
         dir.listFiles()?.forEach { f ->
-          if (f.name != partFile.name && f.name != finalFile.name) {
+          if (f.name != partFile.name && f.name != finalFile.name && f.name != validatorFile.name) {
             try { f.delete() } catch (_: Exception) {}
           }
         }
@@ -497,6 +520,9 @@ object BesideApkUpdater {
           var conn: HttpURLConnection? = null
           try {
             downloadedBytes = if (partFile.exists()) partFile.length() else 0L
+            val savedValidator = try {
+              if (validatorFile.exists()) validatorFile.readText(Charsets.UTF_8).trim() else ""
+            } catch (_: Exception) { "" }
             conn = (URL(downloadUrl).openConnection() as HttpURLConnection).apply {
               requestMethod = "GET"
               connectTimeout = 20_000
@@ -504,9 +530,21 @@ object BesideApkUpdater {
               instanceFollowRedirects = true
               if (downloadedBytes > 0L) {
                 setRequestProperty("Range", "bytes=$downloadedBytes-")
+                // Send If-Range so if the server APK changed mid-resume, the server sends 200 OK
+                // from byte 0 instead of splicing two incompatible APKs together.
+                if (savedValidator.isNotBlank()) {
+                  setRequestProperty("If-Range", savedValidator)
+                }
               }
             }
             val code = conn.responseCode
+
+            val newValidator = conn.getHeaderField("ETag")?.trim()?.takeIf { it.isNotBlank() }
+              ?: conn.getHeaderField("Last-Modified")?.trim()?.takeIf { it.isNotBlank() }
+              ?: ""
+            if (newValidator.isNotBlank()) {
+              try { validatorFile.writeText(newValidator) } catch (_: Exception) {}
+            }
 
             if (code == 416 && downloadedBytes > 0L) {
               totalBytes = downloadedBytes
@@ -620,11 +658,20 @@ object BesideApkUpdater {
           }
         }
 
+        if (!isValidApkArchive(appCtx, partFile)) {
+          partFile.delete()
+          try { validatorFile.delete() } catch (_: Exception) {}
+          emit(appCtx, reactContext, "error", 0L, totalBytes, 0.0, -1, attempt, "Downloaded APK file appears corrupted. Please retry.", "", version)
+          postInterruptedNotification(appCtx, version, "Corrupted APK file.")
+          return@Thread
+        }
+
         if (finalFile.exists()) finalFile.delete()
         if (!partFile.renameTo(finalFile)) {
           partFile.copyTo(finalFile, overwrite = true)
           partFile.delete()
         }
+        try { validatorFile.delete() } catch (_: Exception) {}
 
         finishWithVerifiedApk(appCtx, reactContext, finalFile, version, attempt)
       } finally {

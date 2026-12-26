@@ -9,6 +9,7 @@ export interface NativeTrackingEnvironment {
   fineLocationGranted: boolean;
   coarseLocationGranted: boolean;
   backgroundLocationGranted: boolean;
+  activityRecognitionGranted?: boolean;
   locationServicesEnabled: boolean;
   isPowerSaveMode: boolean;
   isIgnoringBatteryOptimizations: boolean;
@@ -68,6 +69,7 @@ interface BesideNativeModuleShape {
   openLocationSettings?: () => Promise<boolean>;
   openBatteryOptimizationSettings?: () => Promise<boolean>;
   openUsageAccessSettings?: () => Promise<boolean>;
+  registerActivityReceivers?: () => Promise<boolean>;
   showPersistentPartnerNotification?: (
     title: string,
     statusText: string,
@@ -98,6 +100,7 @@ interface BesideNativeModuleShape {
     expectedSizeBytes: number,
   ) => Promise<boolean>;
   cancelApkDownload?: () => Promise<boolean>;
+  clearCachedApk?: () => Promise<boolean>;
   canRequestPackageInstalls?: () => Promise<boolean>;
   openInstallPermissionSettings?: () => Promise<boolean>;
   installApkAtPath?: (filePath: string) => Promise<{ ok: boolean; message: string }>;
@@ -390,6 +393,28 @@ export async function openInAppStreetView(
   return false;
 }
 
+export async function requestActivityRecognitionPermission(): Promise<boolean> {
+  if (Platform.OS !== 'android') return true;
+  if (Platform.Version < 29) return true;
+  const perm = PermissionsAndroid.PERMISSIONS.ACTIVITY_RECOGNITION;
+  if (!perm) return true;
+  try {
+    const already = await PermissionsAndroid.check(perm);
+    if (already) {
+      nativeModule?.registerActivityReceivers?.().catch(() => {});
+      return true;
+    }
+    const result = await PermissionsAndroid.request(perm);
+    const granted = result === PermissionsAndroid.RESULTS.GRANTED;
+    if (granted) {
+      nativeModule?.registerActivityReceivers?.().catch(() => {});
+    }
+    return granted;
+  } catch {
+    return false;
+  }
+}
+
 export async function requestNotificationPermission(): Promise<boolean> {
   if (Platform.OS !== 'android') return true;
   const apiLevel =
@@ -532,6 +557,7 @@ export type ApkUpdateState =
   | 'reconnecting'
   | 'verifying'
   | 'permission_required'
+  | 'ready_to_install'
   | 'installing'
   | 'cancelled'
   | 'error';
@@ -569,6 +595,15 @@ export async function cancelNativeApkUpdate(): Promise<void> {
   if (Platform.OS !== 'android' || !nativeModule?.cancelApkDownload) return;
   try {
     await nativeModule.cancelApkDownload();
+  } catch {
+    // ignore
+  }
+}
+
+export async function clearNativeCachedApk(): Promise<void> {
+  if (Platform.OS !== 'android' || !nativeModule?.clearCachedApk) return;
+  try {
+    await nativeModule.clearCachedApk();
   } catch {
     // ignore
   }

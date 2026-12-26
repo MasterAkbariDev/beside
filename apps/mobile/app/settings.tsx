@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
   Alert,
+  AppState,
   Image,
   KeyboardAvoidingView,
   Pressable,
@@ -47,6 +48,7 @@ import {
   openDeviceBatterySettings,
   openDeviceLocationSettings,
   openUsageAccessSettings,
+  requestActivityRecognitionPermission,
 } from '../src/features/tracking/providers/nativeBridge';
 
 const MODE_OPTIONS: { value: ThemePreference; en: string; fa: string }[] = [
@@ -111,7 +113,13 @@ export default function SettingsScreen() {
 
   useEffect(() => {
     refreshTrackingEnvironment();
+    const sub = AppState.addEventListener('change', (next) => {
+      if (next === 'active') {
+        refreshTrackingEnvironment();
+      }
+    });
     return () => {
+      sub.remove();
       if (nameSaveTimer.current) clearTimeout(nameSaveTimer.current);
     };
   }, [refreshTrackingEnvironment]);
@@ -166,9 +174,18 @@ export default function SettingsScreen() {
     );
   };
 
+  const handleActivityPermission = async () => {
+    const granted = await requestActivityRecognitionPermission();
+    await refreshTrackingEnvironment();
+    if (!granted) {
+      await openDeviceAppSettings();
+    }
+  };
+
   const permRows = [
     { label: isFa ? 'موقعیت دقیق' : 'Precise Location', ok: trackingEnv?.fineLocationGranted ?? false, onPress: openDeviceAppSettings },
     { label: isFa ? 'موقعیت در پس‌زمینه' : 'Background Location', ok: trackingEnv?.backgroundLocationGranted ?? false, onPress: openDeviceAppSettings },
+    { label: isFa ? 'فعالیت بدنی (خواب و حرکت)' : 'Physical Activity (Sleep & Motion)', ok: trackingEnv?.activityRecognitionGranted ?? false, onPress: handleActivityPermission },
     { label: isFa ? 'سرویس موقعیت دستگاه' : 'Device Location Services', ok: trackingEnv?.locationServicesEnabled ?? false, onPress: openDeviceLocationSettings },
     { label: isFa ? 'بدون محدودیت باتری' : 'Unrestricted Battery', ok: trackingEnv?.isIgnoringBatteryOptimizations ?? false, onPress: openDeviceBatterySettings },
     { label: isFa ? 'اعلان‌ها' : 'Notifications', ok: trackingEnv?.notificationsEnabled ?? true, onPress: openDeviceAppSettings },

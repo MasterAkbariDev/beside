@@ -138,6 +138,11 @@ class BesideTrackingModule(
       } else {
         fineGranted || coarseGranted
       }
+      val activityRecognitionGranted = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+        hasPermission(Manifest.permission.ACTIVITY_RECOGNITION)
+      } else {
+        true
+      }
 
       val locManager = reactContext.getSystemService(Context.LOCATION_SERVICE) as LocationManager
       val locationServicesEnabled = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
@@ -173,6 +178,7 @@ class BesideTrackingModule(
         putBoolean("fineLocationGranted", fineGranted)
         putBoolean("coarseLocationGranted", coarseGranted)
         putBoolean("backgroundLocationGranted", backgroundGranted)
+        putBoolean("activityRecognitionGranted", activityRecognitionGranted)
         putBoolean("locationServicesEnabled", locationServicesEnabled)
         putBoolean("isPowerSaveMode", isPowerSave)
         putBoolean("isIgnoringBatteryOptimizations", ignoringBatteryOpt)
@@ -379,6 +385,17 @@ class BesideTrackingModule(
       geofencingClient.addGeofences(request, pendingIntent)
         .addOnSuccessListener { promise.resolve(true) }
         .addOnFailureListener { promise.resolve(false) }
+    } catch (_: Exception) {
+      promise.resolve(false)
+    }
+  }
+
+  @ReactMethod
+  fun registerActivityReceivers(promise: Promise) {
+    try {
+      BesideSleepReceiver.register(reactContext.applicationContext)
+      BesideActivityTransitionReceiver.register(reactContext.applicationContext)
+      promise.resolve(true)
     } catch (_: Exception) {
       promise.resolve(false)
     }
@@ -791,6 +808,12 @@ class BesideTrackingModule(
   @ReactMethod
   fun cancelApkDownload(promise: Promise) {
     BesideApkUpdater.cancel(reactApplicationContext)
+    promise.resolve(true)
+  }
+
+  @ReactMethod
+  fun clearCachedApk(promise: Promise) {
+    BesideApkUpdater.clearCachedUpdate(reactApplicationContext)
     promise.resolve(true)
   }
 
