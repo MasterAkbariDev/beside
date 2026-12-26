@@ -81,14 +81,16 @@ import {
   showPersistentPartnerNotification,
 } from '../features/tracking/providers/nativeBridge';
 import {
-  apiGetHistory,
+  apiDeletePlace,
+  apiGetHistoryPage,
   apiGetPairingStatus,
   apiGetPrivacySettings,
   apiGetProximity,
   apiGetStickyNote,
   apiListChecklist,
   apiListCountdowns,
-  apiListMessages,
+  apiListMessagesPage,
+  apiListPlaces,
   apiListSleep,
   apiRefreshToken,
   apiSyncLocations,
@@ -96,10 +98,15 @@ import {
   apiUnpair,
   apiUpdateProfile,
   apiUpdateStatus,
+  apiUpsertPlace,
+  apiUpsertSleep,
   ChecklistItem,
   CountdownItem,
+  ServerLocationItem,
   StickyNoteData,
 } from '../services/apiClient';
+import { deduplicateAlerts, isChatLikeAlert } from '../features/alerts/alertFilters';
+import { isLiveSampleSuspicious } from '../features/location-intelligence/gpsSanitizer';
 import { formatCompactTime, formatLocalDateKey } from '../utils/format';
 import { compareSemVer } from '../utils/semver';
 import {
@@ -479,6 +486,13 @@ interface AppState {
   offlinePackages: OfflineRegionPackage[];
   diagnostics: TrackingDiagnosticsSnapshot;
   partnerMessages: PartnerMessage[];
+  hasMoreMessages: boolean;
+  messagesNextBefore: string | null;
+  loadingOlderMessages: boolean;
+  partnerHistoryRaw: ServerLocationItem[];
+  hasMoreHistory: boolean;
+  historyNextBefore: string | null;
+  loadingOlderHistory: boolean;
   sleepReport: SleepReportSummary | null;
   sleepSessions: SleepSessionRecord[];
   trackingEnv: NativeTrackingEnvironment | null;
@@ -578,6 +592,17 @@ interface AppState {
   dismissPlaceSuggestion: (suggestionId: string) => void;
   sendPartnerMessage: (text: string, kind?: PartnerMessage['kind']) => void;
   sendQuickCheckIn: (message: string) => void;
+  loadOlderMessages: () => Promise<void>;
+  loadOlderHistory: () => Promise<void>;
+  logSleepSession: (payload: {
+    dateKey: string;
+    sleepStart: string;
+    wakeTime: string;
+    sleepStartAt: string;
+    wakeAt: string;
+    durationMinutes: number;
+    confidenceNote?: string;
+  }) => Promise<boolean>;
   acceptSafetyRequest: () => void;
   snoozeSafetyRequest: () => void;
   toggleSafetyDeadline: () => void;
@@ -725,6 +750,13 @@ export const useAppStore = create<AppState>((set, get) => ({
   offlinePackages: [],
   diagnostics: EMPTY_DIAGNOSTICS,
   partnerMessages: [],
+  hasMoreMessages: false,
+  messagesNextBefore: null,
+  loadingOlderMessages: false,
+  partnerHistoryRaw: [],
+  hasMoreHistory: false,
+  historyNextBefore: null,
+  loadingOlderHistory: false,
   sleepReport: null,
   sleepSessions: [],
   trackingEnv: null,
@@ -1459,6 +1491,36 @@ export const useAppStore = create<AppState>((set, get) => ({
       }
       return;
     }
+    if (rawData.startsWith('places_updated:')) {
+      const st = get();
+      if (st.isAuthenticated && st.authAccessToken && st.isPaired) {
+        apiListPlaces(st.serverBaseUrl, st.authAccessToken)
+          .then(async (remote) => {
+            if (!remote) return;
+            const mapped: SavedPlace[] = remote.map((p) => ({
+              id: p.id,
+              name: p.name,
+              category: p.category,
+              coordinates: { latitude: p.latitude, longitude: p.longitude },
+              radiusMeters: p.radiusMeters,
+              color: p.color,
+              monitoredPartnerId: p.ownerUserId || st.partner.id || '',
+              notifyArrival: p.notifyArrival,
+              notifyDeparture: p.notifyDeparture,
+              createdAt: p.createdAt,
+            }));
+            set({ savedPlaces: mapped });
+            syncNativeGeofences(mapped).catch(() => {});
+            syncNativeBackgroundConfig(get());
+            try {
+              const db = (await getDatabase()) as unknown as SqliteExecutor;
+              for (const pl of mapped) await upsertPlace(db, pl);
+            } catch {}
+          })
+          .catch(() => {});
+      }
+      return;
+    }
     if (rawData.startsWith('partner_status:')) {
       try {
         const st = JSON.parse(rawData.slice('partner_status:'.length)) as {
@@ -1543,7 +1605,11 @@ export const useAppStore = create<AppState>((set, get) => ({
                 severity: nextStatus === 'sharing_active' ? 'info' : 'warning',
               };
               set((s) => ({
-                alerts: [alert, ...s.alerts],
+                alerts: deduplicateAlerts([alert, ...s.alerts], {
+                  partnerName: s.partner.name,
+                  partnerMessages: s.partnerMessages,
+                  excludeChat: true,
+                }),
                 partnerStatusPopup: title,
               }));
               getDatabase()
@@ -1697,7 +1763,14 @@ export const useAppStore = create<AppState>((set, get) => ({
 
     // 2. Fetch pair messages (both self and partner) in true chronological order
     try {
-      const serverMsgs = await apiListMessages(baseUrl, token);
+      const msgPage = await apiListMessagesPage(baseUrl, token, { limit: 50 });
+      const serverMsgs = msgPage.messages;
+      if (msgPage.hasMore || !get().messagesNextBefore) {
+        set((s) => ({
+          hasMoreMessages: s.messagesNextBefore ? s.hasMoreMessages : msgPage.hasMore,
+          messagesNextBefore: s.messagesNextBefore ?? msgPage.nextBefore ?? null,
+        }));
+      }
       if (serverMsgs.length > 0) {
         const existingIds = new Set(get().partnerMessages.map((m) => m.id));
         const incoming = serverMsgs.filter((m) => !existingIds.has(m.id));
@@ -1738,7 +1811,8 @@ export const useAppStore = create<AppState>((set, get) => ({
 
     // 3. Fetch partner location history, reconstruct timeline, & evaluate geofences
     try {
-      const locs = await apiGetHistory(baseUrl, token);
+      const histPage = await apiGetHistoryPage(baseUrl, token, { limit: 1500 });
+      const locs = histPage.locations;
       const own = locs.find((l) => l.userId === state.authUserId);
       if (own) {
         const sample = locationFromUpdate(own);
@@ -1748,8 +1822,20 @@ export const useAppStore = create<AppState>((set, get) => ({
       }
       const partnerLocs = locs.filter((l) => l.userId !== state.authUserId);
       if (partnerLocs.length > 0) {
+        // Merge newly fetched page with any older pages already loaded by the user.
+        const byId = new Map<string, ServerLocationItem>();
+        for (const p of get().partnerHistoryRaw) byId.set(p.id, p);
+        for (const p of partnerLocs) byId.set(p.id, p);
+        const mergedLocs = Array.from(byId.values()).sort(
+          (a, b) => (Date.parse(b.recordedAt) || 0) - (Date.parse(a.recordedAt) || 0),
+        );
+        set((s) => ({
+          partnerHistoryRaw: mergedLocs,
+          hasMoreHistory: s.historyNextBefore ? s.hasMoreHistory : histPage.hasMore,
+          historyNextBefore: s.historyNextBefore ?? histPage.nextBefore ?? null,
+        }));
         const reconstructed = reconstructPartnerTimeline(
-          partnerLocs,
+          mergedLocs,
           get().savedPlaces,
           state.language,
         );
@@ -1765,9 +1851,28 @@ export const useAppStore = create<AppState>((set, get) => ({
             .catch(() => { });
         }
       }
-      const partnerLoc = partnerLocs
+      const validPartnerCandidates = partnerLocs
         .filter((l) => isValidCoordinates({ latitude: l.latitude, longitude: l.longitude }) && Number.isFinite(Date.parse(l.recordedAt)))
-        .sort((a, b) => Date.parse(b.recordedAt) - Date.parse(a.recordedAt))[0];
+        .sort((a, b) => Date.parse(b.recordedAt) - Date.parse(a.recordedAt));
+      const curPartnerLoc = get().partner.location;
+      const curPartnerRef = hasUsableLocation(curPartnerLoc)
+        ? {
+            latitude: curPartnerLoc.coordinates.latitude,
+            longitude: curPartnerLoc.coordinates.longitude,
+            timestampIso: curPartnerLoc.timestamp,
+          }
+        : null;
+      const partnerLoc =
+        validPartnerCandidates.find(
+          (l) =>
+            !isLiveSampleSuspicious(curPartnerRef, {
+              latitude: l.latitude,
+              longitude: l.longitude,
+              accuracyMeters: l.accuracyMeters,
+              speedMps: l.speedMps,
+              timestampIso: l.recordedAt,
+            }).suspicious,
+        ) ?? validPartnerCandidates[0];
       if (partnerLoc) {
         updatePartnerPresence(partnerLoc);
         const prevLocTs = Date.parse(get().partner.location.timestamp || '') || 0;
@@ -1914,6 +2019,53 @@ export const useAppStore = create<AppState>((set, get) => ({
     // 4b. Opportunistically refresh couple hub metadata
     get().refreshCoupleHub().catch(() => { });
 
+    // 4c. Sync saved places with server so reinstalls preserve all places automatically.
+    try {
+      const remotePlaces = await apiListPlaces(baseUrl, token);
+      if (remotePlaces !== null) {
+        const localPlaces = get().savedPlaces;
+        const remoteById = new Map(remotePlaces.map((p) => [p.id, p]));
+        // Migrate any local-only SQLite places up to the server seamlessly.
+        const toUpload = localPlaces.filter((lp) => !remoteById.has(lp.id));
+        for (const lp of toUpload) {
+          const uploaded = await apiUpsertPlace(baseUrl, token, {
+            id: lp.id,
+            name: lp.name,
+            category: lp.category,
+            latitude: lp.coordinates.latitude,
+            longitude: lp.coordinates.longitude,
+            radiusMeters: lp.radiusMeters,
+            color: lp.color,
+            notifyArrival: lp.notifyArrival,
+            notifyDeparture: lp.notifyDeparture,
+            createdAt: lp.createdAt,
+          }).catch(() => null);
+          if (uploaded) remoteById.set(uploaded.id, uploaded);
+        }
+        const mergedPlaces: SavedPlace[] = Array.from(remoteById.values()).map((p) => ({
+          id: p.id,
+          name: p.name,
+          category: p.category,
+          coordinates: { latitude: p.latitude, longitude: p.longitude },
+          radiusMeters: p.radiusMeters,
+          color: p.color,
+          monitoredPartnerId: p.ownerUserId || get().partner.id || '',
+          notifyArrival: p.notifyArrival,
+          notifyDeparture: p.notifyDeparture,
+          createdAt: p.createdAt,
+        }));
+        if (mergedPlaces.length !== localPlaces.length || mergedPlaces.some((mp, idx) => mp.id !== localPlaces[idx]?.id || mp.radiusMeters !== localPlaces[idx]?.radiusMeters || mp.name !== localPlaces[idx]?.name)) {
+          set({ savedPlaces: mergedPlaces });
+          syncNativeGeofences(mergedPlaces).catch(() => {});
+          setTimeout(() => syncNativeBackgroundConfig(get()), 0);
+          const db = (await getDatabase()) as unknown as SqliteExecutor;
+          for (const pl of mergedPlaces) await upsertPlace(db, pl);
+        }
+      }
+    } catch {
+      // Keep local SQLite places when offline
+    }
+
     // 5. Fetch real sleep sessions for self & partner
     try {
       const sessions = await apiListSleep(baseUrl, token);
@@ -1942,11 +2094,21 @@ export const useAppStore = create<AppState>((set, get) => ({
             isRead: false,
             severity: cat === 'battery' ? 'warning' : 'info',
           };
+          // Skip legacy native chat notifications so messages never pollute Alerts.
+          if (isChatLikeAlert(alert, { partnerName: get().partner.name, partnerMessages: get().partnerMessages })) {
+            continue;
+          }
           await upsertNotification(db, alert);
           mapped.push(alert);
         }
         if (mapped.length > 0) {
-          set((s) => ({ alerts: [...mapped, ...s.alerts] }));
+          set((s) => ({
+            alerts: deduplicateAlerts([...mapped, ...s.alerts], {
+              partnerName: s.partner.name,
+              partnerMessages: s.partnerMessages,
+              excludeChat: true,
+            }),
+          }));
         }
       }
     } catch {
@@ -2158,10 +2320,17 @@ export const useAppStore = create<AppState>((set, get) => ({
           isRead: false,
           severity: cat === 'battery' ? 'warning' : 'info',
         };
+        if (isChatLikeAlert(alert, { partnerMessages: msgs })) {
+          continue;
+        }
         await upsertNotification(db, alert);
         mergedAlerts.unshift(alert);
         existingAlertIds.add(alert.id);
       }
+      const cleanAlerts = deduplicateAlerts(mergedAlerts, {
+        partnerMessages: msgs,
+        excludeChat: true,
+      });
       let unreadCount = 0;
       if (lastReadMsgId) {
         const idx = msgs.findIndex((m) => m.id === lastReadMsgId);
@@ -2175,7 +2344,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       set({
         savedPlaces: places,
         offlinePackages: packages,
-        alerts: mergedAlerts,
+        alerts: cleanAlerts,
         timelineEntries: timeline,
         partnerMessages: msgs,
         unreadChatCount: unreadCount,
@@ -2262,6 +2431,21 @@ export const useAppStore = create<AppState>((set, get) => ({
     getDatabase()
       .then((db) => upsertPlace(db as unknown as SqliteExecutor, created))
       .catch(() => { });
+    const st = get();
+    if (st.isAuthenticated && st.authAccessToken && st.isPaired) {
+      apiUpsertPlace(st.serverBaseUrl, st.authAccessToken, {
+        id: created.id,
+        name: created.name,
+        category: created.category,
+        latitude: created.coordinates.latitude,
+        longitude: created.coordinates.longitude,
+        radiusMeters: created.radiusMeters,
+        color: created.color,
+        notifyArrival: created.notifyArrival,
+        notifyDeparture: created.notifyDeparture,
+        createdAt: created.createdAt,
+      }).catch(() => {});
+    }
   },
 
   updatePlaceRadius: (id, radiusMeters) => {
@@ -2277,6 +2461,21 @@ export const useAppStore = create<AppState>((set, get) => ({
       getDatabase()
         .then((db) => upsertPlace(db as unknown as SqliteExecutor, updated))
         .catch(() => { });
+      const st = get();
+      if (st.isAuthenticated && st.authAccessToken && st.isPaired) {
+        apiUpsertPlace(st.serverBaseUrl, st.authAccessToken, {
+          id: updated.id,
+          name: updated.name,
+          category: updated.category,
+          latitude: updated.coordinates.latitude,
+          longitude: updated.coordinates.longitude,
+          radiusMeters: updated.radiusMeters,
+          color: updated.color,
+          notifyArrival: updated.notifyArrival,
+          notifyDeparture: updated.notifyDeparture,
+          createdAt: updated.createdAt,
+        }).catch(() => {});
+      }
     }
   },
 
@@ -2290,6 +2489,21 @@ export const useAppStore = create<AppState>((set, get) => ({
     getDatabase()
       .then((db) => upsertPlace(db as unknown as SqliteExecutor, place))
       .catch(() => { });
+    const st = get();
+    if (st.isAuthenticated && st.authAccessToken && st.isPaired) {
+      apiUpsertPlace(st.serverBaseUrl, st.authAccessToken, {
+        id: place.id,
+        name: place.name,
+        category: place.category,
+        latitude: place.coordinates.latitude,
+        longitude: place.coordinates.longitude,
+        radiusMeters: place.radiusMeters,
+        color: place.color,
+        notifyArrival: place.notifyArrival,
+        notifyDeparture: place.notifyDeparture,
+        createdAt: place.createdAt,
+      }).catch(() => {});
+    }
   },
 
   deleteSavedPlace: (placeId) => {
@@ -2302,6 +2516,10 @@ export const useAppStore = create<AppState>((set, get) => ({
     getDatabase()
       .then((db) => deletePlace(db as unknown as SqliteExecutor, placeId))
       .catch(() => { });
+    const st = get();
+    if (st.isAuthenticated && st.authAccessToken && st.isPaired) {
+      apiDeletePlace(st.serverBaseUrl, st.authAccessToken, placeId).catch(() => {});
+    }
   },
 
   acceptPlaceSuggestion: (suggestionId, name) => {
@@ -2342,6 +2560,20 @@ export const useAppStore = create<AppState>((set, get) => ({
     getDatabase()
       .then((db) => upsertPlace(db as unknown as SqliteExecutor, newPlace))
       .catch(() => { });
+    if (state.isAuthenticated && state.authAccessToken && state.isPaired) {
+      apiUpsertPlace(state.serverBaseUrl, state.authAccessToken, {
+        id: newPlace.id,
+        name: newPlace.name,
+        category: newPlace.category,
+        latitude: newPlace.coordinates.latitude,
+        longitude: newPlace.coordinates.longitude,
+        radiusMeters: newPlace.radiusMeters,
+        color: newPlace.color,
+        notifyArrival: newPlace.notifyArrival,
+        notifyDeparture: newPlace.notifyDeparture,
+        createdAt: newPlace.createdAt,
+      }).catch(() => {});
+    }
   },
 
   dismissPlaceSuggestion: (suggestionId) =>
@@ -2381,23 +2613,127 @@ export const useAppStore = create<AppState>((set, get) => ({
   },
 
   sendQuickCheckIn: (message) => {
-    get().sendPartnerMessage(message);
-    const partnerLabel = get().partner.name || 'your partner';
-    const alert: PairAlert = {
-      id: `alert-${Date.now()}`,
-      category: 'check_in',
-      title: `You sent: ${message}`,
-      description: `Delivered to ${partnerLabel} with your current confirmed location.`,
-      timestamp: new Date().toISOString(),
-      isRead: true,
-      severity: 'info',
-    };
-    set((s) => ({
-      alerts: [alert, ...s.alerts],
-    }));
-    getDatabase()
-      .then((db) => upsertNotification(db as unknown as SqliteExecutor, alert))
-      .catch(() => { });
+    // Quick check-ins belong in the Chat timeline — do not duplicate them into Alerts.
+    get().sendPartnerMessage(message, 'check_in');
+  },
+
+  loadOlderMessages: async () => {
+    const st = get();
+    if (!st.isAuthenticated || !st.authAccessToken || st.loadingOlderMessages || !st.hasMoreMessages) return;
+    const before =
+      st.messagesNextBefore ??
+      (st.partnerMessages.length > 0 ? st.partnerMessages[0].timestamp : null);
+    if (!before) {
+      set({ hasMoreMessages: false });
+      return;
+    }
+    set({ loadingOlderMessages: true });
+    try {
+      const page = await apiListMessagesPage(st.serverBaseUrl, st.authAccessToken, {
+        limit: 40,
+        before,
+      });
+      if (page.messages.length > 0) {
+        const existingIds = new Set(get().partnerMessages.map((m) => m.id));
+        const mapped: PartnerMessage[] = page.messages
+          .filter((m) => !existingIds.has(m.id))
+          .map((m) => ({
+            id: m.id,
+            sender: m.senderId === st.authUserId ? 'self' : 'partner',
+            kind: 'text',
+            text: m.text,
+            timestamp: m.createdAt,
+            synced: true,
+          }));
+        set((s) => ({
+          partnerMessages: [...mapped, ...s.partnerMessages].sort(
+            (a, b) => (Date.parse(a.timestamp) || 0) - (Date.parse(b.timestamp) || 0),
+          ),
+          hasMoreMessages: page.hasMore,
+          messagesNextBefore: page.nextBefore ?? null,
+        }));
+        const db = (await getDatabase()) as unknown as SqliteExecutor;
+        for (const msg of mapped) {
+          await insertPartnerMessage(db, msg).catch(() => {});
+        }
+      } else {
+        set({ hasMoreMessages: false, messagesNextBefore: null });
+      }
+    } catch {
+      // Keep cursor so user can retry on next scroll
+    } finally {
+      set({ loadingOlderMessages: false });
+    }
+  },
+
+  loadOlderHistory: async () => {
+    const st = get();
+    if (!st.isAuthenticated || !st.authAccessToken || st.loadingOlderHistory || !st.hasMoreHistory) return;
+    const before = st.historyNextBefore;
+    if (!before) {
+      set({ hasMoreHistory: false });
+      return;
+    }
+    set({ loadingOlderHistory: true });
+    try {
+      const page = await apiGetHistoryPage(st.serverBaseUrl, st.authAccessToken, {
+        limit: 1500,
+        before,
+      });
+      const olderPartner = page.locations.filter((l) => l.userId !== st.authUserId);
+      const byId = new Map<string, ServerLocationItem>();
+      for (const p of get().partnerHistoryRaw) byId.set(p.id, p);
+      for (const p of olderPartner) byId.set(p.id, p);
+      const mergedLocs = Array.from(byId.values()).sort(
+        (a, b) => (Date.parse(b.recordedAt) || 0) - (Date.parse(a.recordedAt) || 0),
+      );
+      set({
+        partnerHistoryRaw: mergedLocs,
+        hasMoreHistory: page.hasMore,
+        historyNextBefore: page.nextBefore ?? null,
+      });
+      if (olderPartner.length > 0) {
+        const reconstructed = reconstructPartnerTimeline(
+          mergedLocs,
+          get().savedPlaces,
+          st.language,
+        );
+        const gen = ++timelineEnrichGen;
+        set({ timelineEntries: reconstructed });
+        enrichTimelineStreetNames(reconstructed, get().savedPlaces, st.language)
+          .then((enriched) => {
+            if (gen === timelineEnrichGen && get().isAuthenticated && get().isPaired) {
+              set({ timelineEntries: enriched });
+            }
+          })
+          .catch(() => {});
+      }
+    } catch {
+      // Keep cursor so user can retry
+    } finally {
+      set({ loadingOlderHistory: false });
+    }
+  },
+
+  logSleepSession: async (payload) => {
+    const st = get();
+    if (!st.isAuthenticated || !st.authAccessToken || !st.serverBaseUrl) return false;
+    const ok = await apiUpsertSleep(st.serverBaseUrl, st.authAccessToken, {
+      id: `sleep-manual-${st.authUserId}-${Date.parse(payload.sleepStartAt) || Date.now()}`,
+      dateKey: payload.dateKey,
+      sleepStart: payload.sleepStart,
+      wakeTime: payload.wakeTime,
+      sleepStartAt: payload.sleepStartAt,
+      wakeAt: payload.wakeAt,
+      durationMinutes: payload.durationMinutes,
+      isOngoing: false,
+      confidenceNote: payload.confidenceNote || 'Manually logged by user',
+    }).catch(() => false);
+    if (ok) {
+      const sessions = await apiListSleep(st.serverBaseUrl, st.authAccessToken).catch(() => null);
+      if (sessions) set({ sleepSessions: sessions });
+    }
+    return ok;
   },
 
   acceptSafetyRequest: () => {

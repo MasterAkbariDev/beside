@@ -64,10 +64,13 @@ class BesideLocationService : Service() {
           val sleepStartIso = BesideBackgroundPrefs.getSleepStartedAt(context)
           val offSinceMs = BesideBackgroundPrefs.getScreenOffSinceMs(context)
           BesideBackgroundPrefs.recordPhoneActiveNow(context)
-          if (wasSleeping && offSinceMs > 0L) {
+          // Finalize long screen-off stillness even if Doze paused periodic ticks before flipping isLikelySleeping.
+          if (offSinceMs > 0L) {
             val wakeMs = System.currentTimeMillis()
             val durationMin = ((wakeMs - offSinceMs) / 60_000L).toInt()
-            if (durationMin >= 60) {
+            val hour = java.util.Calendar.getInstance().get(java.util.Calendar.HOUR_OF_DAY)
+            val minThreshold = if (wasSleeping || hour >= 22 || hour <= 10) 60 else 90
+            if (durationMin >= minThreshold && durationMin <= 16 * 60) {
               executor.execute {
                 uploadSleepSession(
                   context = applicationContext,
@@ -104,7 +107,22 @@ class BesideLocationService : Service() {
     ensureNotificationChannel()
     registerScreenReceiver()
     motionMonitor = BesideMotionMonitor(applicationContext)
-    activityReporter = BesideActivityReporter(applicationContext)
+    activityReporter = BesideActivityReporter(applicationContext) { viewing ->
+      if (viewing && BesideBackgroundPrefs.isTrackingEnabled(applicationContext)) {
+        // Partner opened Beside: send an immediate high-accuracy fix & boost live cadence.
+        executor.execute {
+          try {
+            val fix = getBestLastKnownLocation(applicationContext, allowCoarseIndoor = true)
+            if (fix != null) {
+              if (sendMovingLocation(applicationContext, fix)) {
+                lastUploadedFixMs = fix.time
+              }
+            }
+            runSingleSyncCycle(applicationContext, ::motionMonitor.isInitialized && motionMonitor.isMoving())
+          } catch (_: Exception) {}
+        }
+      }
+    }
     if (BesideBackgroundPrefs.isTrackingEnabled(applicationContext)) {
       motionMonitor.start()
       activityReporter.start()
@@ -113,25 +131,36 @@ class BesideLocationService : Service() {
       BesideActivityTransitionReceiver.register(applicationContext)
       motionExecutor.scheduleWithFixedDelay({
         try {
-          if (!motionMonitor.isMoving() || !BesideBackgroundPrefs.isTrackingEnabled(applicationContext)) return@scheduleWithFixedDelay
+          if (!BesideBackgroundPrefs.isTrackingEnabled(applicationContext)) return@scheduleWithFixedDelay
+          val isMoving = motionMonitor.isMoving()
+          val partnerViewing = ::activityReporter.isInitialized && activityReporter.isPartnerViewing
+          if (!isMoving && !partnerViewing) return@scheduleWithFixedDelay
           val now = SystemClock.elapsedRealtime()
           val battery = BesideBackgroundPrefs.readBatteryStatus(applicationContext)
           val profile = BesideBackgroundPrefs.getTrackingProfile(applicationContext)
           val (policyMoving, _, policyLowBat) = BesideBackgroundPrefs.getTrackingPolicy(applicationContext)
-          val baseInterval = if (profile == "battery_saver") policyLowBat else policyMoving
+          val baseInterval = when {
+            isMoving && profile == "battery_saver" -> policyLowBat
+            isMoving -> policyMoving
+            partnerViewing -> 15_000L
+            else -> policyMoving
+          }
           val interval = if (battery.second || battery.first < 0) baseInterval else when {
-            battery.first <= 10 -> 30_000L
-            battery.first <= 20 -> policyLowBat
+            battery.first <= 10 -> 45_000L
+            battery.first <= 20 -> maxOf(policyLowBat, if (partnerViewing && !isMoving) 30_000L else policyLowBat)
             else -> baseInterval
           }
           if (now - lastLocationAttemptMs < interval) return@scheduleWithFixedDelay
           lastLocationAttemptMs = now
-          val fix = getBestLastKnownLocation(applicationContext) ?: return@scheduleWithFixedDelay
+          val fix = getBestLastKnownLocation(applicationContext, allowCoarseIndoor = partnerViewing && !isMoving)
+            ?: return@scheduleWithFixedDelay
           if (fix.hasSpeed()) motionMonitor.observeSpeed(fix.speed.toDouble())
-          if (!motionMonitor.isMoving() || fix.time <= lastUploadedFixMs) return@scheduleWithFixedDelay
+          if (fix.time <= lastUploadedFixMs && (!partnerViewing || System.currentTimeMillis() - lastAnyUploadedFixMs < 20_000L)) {
+            return@scheduleWithFixedDelay
+          }
           if (sendMovingLocation(applicationContext, fix)) lastUploadedFixMs = fix.time
         } catch (_: Exception) {}
-      }, 0, 8, TimeUnit.SECONDS)
+      }, 0, 6, TimeUnit.SECONDS)
     }
   }
 
@@ -295,6 +324,15 @@ class BesideLocationService : Service() {
     @Volatile
     private var lastAnyUploadedFixMs: Long = 0L
 
+    @Volatile
+    private var lastAcceptedLat: Double = Double.NaN
+    @Volatile
+    private var lastAcceptedLon: Double = Double.NaN
+    @Volatile
+    private var lastAcceptedTimeMs: Long = 0L
+    @Volatile
+    private var lastAcceptedSpeedMps: Double = Double.NaN
+
     private fun sendLastGaspSnapshot(context: Context) {
       try {
         val baseUrl = BesideBackgroundPrefs.getServerBaseUrl(context)
@@ -327,14 +365,32 @@ class BesideLocationService : Service() {
       var token = BesideBackgroundPrefs.getAccessToken(context)
       val userId = BesideBackgroundPrefs.getUserId(context)
       if (baseUrl.isBlank() || token.isBlank() || userId.isBlank()) return false
+      // Reject OS-flagged mock locations immediately.
+      val isMock = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) loc.isMock else @Suppress("DEPRECATION") loc.isFromMockProvider
+      if (isMock) return false
+      if (!loc.latitude.isFinite() || !loc.longitude.isFinite() || loc.latitude !in -90.0..90.0 || loc.longitude !in -180.0..180.0) {
+        return false
+      }
       val hasSpeed = loc.hasSpeed() && loc.speed.isFinite() && loc.speed >= 0f
       val speed = if (hasSpeed) loc.speed.toDouble() else Double.NaN
       val acc = if (loc.hasAccuracy() && loc.accuracy.isFinite()) loc.accuracy.toDouble() else Double.NaN
+      // Filter implausible teleport spikes relative to the previous accepted fix (>45 m/s over >450m)
+      // and avoid uploading synthetic ~10 m/s spoofing jumps (common Tehran Mehrabad GNSS spoof pattern).
+      if (!lastAcceptedLat.isNaN() && !lastAcceptedLon.isNaN() && lastAcceptedTimeMs > 0L && loc.time > lastAcceptedTimeMs) {
+        val dtSec = (loc.time - lastAcceptedTimeMs) / 1000.0
+        val dist = haversineMeters(lastAcceptedLat, lastAcceptedLon, loc.latitude, loc.longitude)
+        val implied = if (dtSec > 0.0) dist / dtSec else 0.0
+        val looksLikeTeleport = dist >= 450.0 && implied > 45.0 && dtSec < 600.0
+        val looksLikeSpoofJump = dist >= 1500.0 && implied >= 28.0 && hasSpeed && speed in 8.6..11.4
+        if (looksLikeTeleport || looksLikeSpoofJump) {
+          return false
+        }
+      }
       val sdkActivity = BesideBackgroundPrefs.getFreshDetectedActivity(context)
       val movement = when {
         sdkActivity != null -> sdkActivity
-        !hasSpeed -> "stationary"
-        !acc.isNaN() && acc > 80.0 && speed >= 0.6 && speed < 4.5 -> "stationary"
+        !hasSpeed -> "unknown"
+        !acc.isNaN() && acc > 80.0 && speed >= 0.6 && speed < 4.5 -> "unknown"
         speed >= 8.5 -> "driving"
         speed >= 4.5 -> "cycling"
         speed >= 2.2 -> "running"
@@ -366,6 +422,10 @@ class BesideLocationService : Service() {
       }
       if (code in 200..299) {
         lastAnyUploadedFixMs = System.currentTimeMillis()
+        lastAcceptedLat = loc.latitude
+        lastAcceptedLon = loc.longitude
+        lastAcceptedTimeMs = loc.time
+        lastAcceptedSpeedMps = speed
         return true
       }
       BesideBackgroundPrefs.enqueuePendingLocation(context, sampleId, body)
@@ -393,7 +453,7 @@ class BesideLocationService : Service() {
       if (!charging && band > previous) {
         val title = if (isFa) "باتری $name کم است" else "$name's battery is low"
         val body = if (isFa) "باتری همسفر $battery٪ است." else "Your partner's battery is at $battery%."
-        BesideBackgroundPrefs.showPartnerEventNotification(context, title, body)
+        BesideBackgroundPrefs.showPartnerEventNotification(context, title, body, category = "battery", persistInAlerts = true)
       }
     }
 
@@ -424,6 +484,25 @@ class BesideLocationService : Service() {
             }
           }
           BesideBackgroundPrefs.removePendingLocations(context, drained)
+        }
+
+        // 0b. Drain durable offline sleep/rest session queue (captures overnight sleep even with Wi-Fi/data turned off)
+        val pendingSleeps = BesideBackgroundPrefs.peekPendingSleep(context, 20)
+        if (pendingSleeps.isNotEmpty()) {
+          val drainedSleeps = mutableSetOf<String>()
+          for ((sId, sBody) in pendingSleeps) {
+            var sCode = httpPostJson(context, "$baseUrl/v1/sleep", token, sBody)
+            if (sCode == 401) {
+              token = refreshAccessToken(context, baseUrl) ?: break
+              sCode = httpPostJson(context, "$baseUrl/v1/sleep", token, sBody)
+            }
+            if (sCode in 200..299 || (sCode in 400..499 && sCode != 429)) {
+              drainedSleeps.add(sId)
+            } else {
+              break
+            }
+          }
+          BesideBackgroundPrefs.removePendingSleep(context, drainedSleeps)
         }
 
         // 1. Read self telemetry & location
@@ -588,7 +667,7 @@ class BesideLocationService : Service() {
             }
             if (newestPartnerMsgId.isNotBlank()) {
               if (lastSeenMsgId.isNotBlank() && newestPartnerMsgId != lastSeenMsgId) {
-                BesideBackgroundPrefs.showPartnerEventNotification(context, pName, newestPartnerText)
+                BesideBackgroundPrefs.showPartnerEventNotification(context, pName, newestPartnerText, category = "chat", persistInAlerts = false)
               }
               BesideBackgroundPrefs.setLastMessageId(context, newestPartnerMsgId)
             }
@@ -683,12 +762,12 @@ class BesideLocationService : Service() {
       if (event == "arrival" && matched?.optBoolean("notifyArrival", true) == true && name != null) {
         val title = if (isFa) "$partnerName به $name رسید" else "$partnerName arrived at $name"
         val body = if (isFa) "موقعیت همسفر تایید شد." else "Confirmed via location update."
-        BesideBackgroundPrefs.showPartnerEventNotification(context, title, body)
+        BesideBackgroundPrefs.showPartnerEventNotification(context, title, body, category = "geofence", persistInAlerts = true)
       } else if (event == "departure" && previousPlace?.optBoolean("notifyDeparture", true) == true) {
         val oldName = previousPlace.optString("name")
         val title = if (isFa) "$partnerName از $oldName خارج شد" else "$partnerName left $oldName"
         val body = if (isFa) "خروج همسفر ثبت شد." else "Departure detected via location update."
-        BesideBackgroundPrefs.showPartnerEventNotification(context, title, body)
+        BesideBackgroundPrefs.showPartnerEventNotification(context, title, body, category = "geofence", persistInAlerts = true)
       }
       return name
     }
@@ -704,25 +783,34 @@ class BesideLocationService : Service() {
       var token = BesideBackgroundPrefs.getAccessToken(context)
       val userId = BesideBackgroundPrefs.getUserId(context)
       if (baseUrl.isBlank() || token.isBlank() || userId.isBlank()) return
+      val sessionId = "sleep-sdk-$userId-$sleepStartMs"
+      val dateKey = BesideBackgroundPrefs.formatLocalDateKey(wakeMs)
+      val body = JSONObject().apply {
+        put("id", sessionId)
+        put("dateKey", dateKey)
+        put("sleepStart", BesideBackgroundPrefs.formatLocalTimeHHmm(sleepStartMs))
+        put("wakeTime", BesideBackgroundPrefs.formatLocalTimeHHmm(wakeMs))
+        put("sleepStartAt", BesideBackgroundPrefs.formatIsoUtc(sleepStartMs))
+        put("wakeAt", BesideBackgroundPrefs.formatIsoUtc(wakeMs))
+        put("durationMinutes", durationMin)
+        put("isOngoing", false)
+        put("confidenceNote", confidenceNote)
+      }.toString()
       try {
-        val dateKey = BesideBackgroundPrefs.formatLocalDateKey(wakeMs)
-        val payload = JSONObject().apply {
-          put("id", "sleep-sdk-$userId-$sleepStartMs")
-          put("dateKey", dateKey)
-          put("sleepStart", BesideBackgroundPrefs.formatLocalTimeHHmm(sleepStartMs))
-          put("wakeTime", BesideBackgroundPrefs.formatLocalTimeHHmm(wakeMs))
-          put("sleepStartAt", BesideBackgroundPrefs.formatIsoUtc(sleepStartMs))
-          put("wakeAt", BesideBackgroundPrefs.formatIsoUtc(wakeMs))
-          put("durationMinutes", durationMin)
-          put("isOngoing", false)
-          put("confidenceNote", confidenceNote)
-        }
-        val code = httpPostJson(context, "$baseUrl/v1/sleep", token, payload.toString())
+        var code = httpPostJson(context, "$baseUrl/v1/sleep", token, body)
         if (code == 401) {
-          token = refreshAccessToken(context, baseUrl) ?: return
-          httpPostJson(context, "$baseUrl/v1/sleep", token, payload.toString())
+          token = refreshAccessToken(context, baseUrl) ?: run {
+            BesideBackgroundPrefs.enqueuePendingSleep(context, sessionId, body)
+            return
+          }
+          code = httpPostJson(context, "$baseUrl/v1/sleep", token, body)
         }
-      } catch (_: Exception) {}
+        if (code !in 200..299) {
+          BesideBackgroundPrefs.enqueuePendingSleep(context, sessionId, body)
+        }
+      } catch (_: Exception) {
+        BesideBackgroundPrefs.enqueuePendingSleep(context, sessionId, body)
+      }
     }
 
     private fun uploadSleepSession(
@@ -737,32 +825,39 @@ class BesideLocationService : Service() {
       var token = BesideBackgroundPrefs.getAccessToken(context)
       val userId = BesideBackgroundPrefs.getUserId(context)
       if (baseUrl.isBlank() || token.isBlank() || userId.isBlank()) return
+      val sessionId = "sleep-$userId-$sleepStartMs"
+      val dateKey = BesideBackgroundPrefs.formatLocalDateKey(wakeMs)
+      val startIso = if (sleepStartIsoOverride.isNotBlank()) sleepStartIsoOverride else BesideBackgroundPrefs.formatIsoUtc(sleepStartMs)
+      val body = JSONObject().apply {
+        // Unique ID per sleep bout prevents naps/short wakeups from overwriting overnight sleep.
+        put("id", sessionId)
+        put("dateKey", dateKey)
+        put("sleepStart", BesideBackgroundPrefs.formatLocalTimeHHmm(sleepStartMs))
+        put("wakeTime", if (isOngoing) "" else BesideBackgroundPrefs.formatLocalTimeHHmm(wakeMs))
+        put("sleepStartAt", startIso)
+        if (!isOngoing) put("wakeAt", BesideBackgroundPrefs.formatIsoUtc(wakeMs))
+        put("durationMinutes", durationMin)
+        put("isOngoing", isOngoing)
+        put(
+          "confidenceNote",
+          if (isOngoing) "Estimated from screen-off & night-time inactivity"
+          else "Estimated from continuous screen-off & inactivity window"
+        )
+      }.toString()
       try {
-        val dateKey = BesideBackgroundPrefs.formatLocalDateKey(wakeMs)
-        val startIso = if (sleepStartIsoOverride.isNotBlank()) sleepStartIsoOverride else BesideBackgroundPrefs.formatIsoUtc(sleepStartMs)
-        val payload = JSONObject().apply {
-          // Unique ID per sleep bout prevents naps/short wakeups from overwriting overnight sleep.
-          put("id", "sleep-$userId-$sleepStartMs")
-          put("dateKey", dateKey)
-          put("sleepStart", BesideBackgroundPrefs.formatLocalTimeHHmm(sleepStartMs))
-          put("wakeTime", if (isOngoing) "" else BesideBackgroundPrefs.formatLocalTimeHHmm(wakeMs))
-          put("sleepStartAt", startIso)
-          if (!isOngoing) put("wakeAt", BesideBackgroundPrefs.formatIsoUtc(wakeMs))
-          put("durationMinutes", durationMin)
-          put("isOngoing", isOngoing)
-          put(
-            "confidenceNote",
-            if (isOngoing) "Estimated from screen-off & night-time inactivity"
-            else "Estimated from continuous screen-off & inactivity window"
-          )
-        }
-        val code = httpPostJson(context, "$baseUrl/v1/sleep", token, payload.toString())
+        var code = httpPostJson(context, "$baseUrl/v1/sleep", token, body)
         if (code == 401) {
-          token = refreshAccessToken(context, baseUrl) ?: return
-          httpPostJson(context, "$baseUrl/v1/sleep", token, payload.toString())
+          token = refreshAccessToken(context, baseUrl) ?: run {
+            BesideBackgroundPrefs.enqueuePendingSleep(context, sessionId, body)
+            return
+          }
+          code = httpPostJson(context, "$baseUrl/v1/sleep", token, body)
+        }
+        if (code !in 200..299) {
+          BesideBackgroundPrefs.enqueuePendingSleep(context, sessionId, body)
         }
       } catch (_: Exception) {
-        // Ignore transient network errors
+        BesideBackgroundPrefs.enqueuePendingSleep(context, sessionId, body)
       }
     }
 
@@ -887,7 +982,7 @@ class BesideLocationService : Service() {
       } catch (_: Exception) { null }
     }
 
-    private fun refreshAccessToken(context: Context, baseUrl: String): String? {
+    internal fun refreshAccessToken(context: Context, baseUrl: String): String? {
       val refresh = BesideBackgroundPrefs.getRefreshToken(context)
       if (refresh.isBlank()) return null
       var conn: HttpURLConnection? = null

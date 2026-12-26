@@ -220,7 +220,11 @@ func migrate(db *sql.DB) error {
 		`ALTER TABLE pair_notes ADD COLUMN font_style TEXT NOT NULL DEFAULT 'modern';`,
 		`ALTER TABLE pair_notes ADD COLUMN theme_color TEXT NOT NULL DEFAULT 'rose';`,
 		`ALTER TABLE pair_notes ADD COLUMN drawing_json TEXT NOT NULL DEFAULT '';`,
+		`ALTER TABLE pair_notes ADD COLUMN elements_json TEXT NOT NULL DEFAULT '';`,
 		`ALTER TABLE pair_countdowns ADD COLUMN repeat TEXT NOT NULL DEFAULT 'none';`,
+		`ALTER TABLE places ADD COLUMN color TEXT NOT NULL DEFAULT '#F08A9D';`,
+		`ALTER TABLE places ADD COLUMN notify_arrival INTEGER NOT NULL DEFAULT 1;`,
+		`ALTER TABLE places ADD COLUMN notify_departure INTEGER NOT NULL DEFAULT 1;`,
 	}
 	for _, s := range alterStmts {
 		_, _ = db.Exec(s)

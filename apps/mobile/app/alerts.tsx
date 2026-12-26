@@ -27,6 +27,7 @@ import {
   localizeSystemEventText,
 } from '../src/i18n/translations';
 import { PairAlert } from '../src/types/domain';
+import { deduplicateAlerts } from '../src/features/alerts/alertFilters';
 
 type AlertFilter = 'all' | 'geofence' | 'safety' | 'device';
 
@@ -43,7 +44,18 @@ export default function AlertsScreen() {
   const router = useRouter();
   const { theme } = useTheme();
   const insets = useSafeAreaInsets();
-  const alerts = useAppStore((s) => s.alerts);
+  const rawAlerts = useAppStore((s) => s.alerts);
+  const partner = useAppStore((s) => s.partner);
+  const partnerMessages = useAppStore((s) => s.partnerMessages);
+  const alerts = useMemo(
+    () =>
+      deduplicateAlerts(rawAlerts, {
+        partnerName: partner.name,
+        partnerMessages,
+        excludeChat: true,
+      }),
+    [rawAlerts, partner.name, partnerMessages],
+  );
   const markAlertRead = useAppStore((s) => s.markAlertRead);
   const markAllAlertsRead = useAppStore((s) => s.markAllAlertsRead);
   const safetyRequestPending = useAppStore((s) => s.safetyRequestPending);

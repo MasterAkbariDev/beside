@@ -224,6 +224,7 @@ func NewRouter(s *Server) http.Handler {
 
 	// Additive Upgrade APIs (sessions, privacy, bubble mode, couple hub, share links, export/import, webhooks)
 	s.registerUpgradeRoutes(mux)
+	s.registerPlacesRoutes(mux)
 
 	return mux
 }
@@ -1041,20 +1042,56 @@ func (s *Server) handleGetHistory(w http.ResponseWriter, r *http.Request, uid st
 	if partnerID != "" {
 		partnerMode, partnerRadius, _, _ = s.userPrivacySettings(partnerID)
 	}
-	rows, err := s.DB.Query(
+	q := r.URL.Query()
+	limitPerUser := 1500
+	if rawLimit := strings.TrimSpace(q.Get("limit")); rawLimit != "" {
+		if parsed, err := strconv.Atoi(rawLimit); err == nil && parsed > 0 {
+			if parsed > 5000 {
+				parsed = 5000
+			}
+			limitPerUser = parsed
+		}
+	}
+	beforeClause := ""
+	beforeArgs := []any{}
+	if rawBefore := strings.TrimSpace(q.Get("before")); rawBefore != "" {
+		if t, ok := parseTimestamp(rawBefore); ok {
+			beforeClause = " AND recorded_at < ?"
+			beforeArgs = append(beforeArgs, t.Format(time.RFC3339))
+		}
+	} else if rawDays := strings.TrimSpace(q.Get("days")); rawDays != "" {
+		if d, err := strconv.Atoi(rawDays); err == nil && d > 0 {
+			if d > 365 {
+				d = 365
+			}
+			cutoff := time.Now().UTC().Add(-time.Duration(d) * 24 * time.Hour).Format(time.RFC3339)
+			beforeClause = " AND recorded_at >= ?"
+			beforeArgs = append(beforeArgs, cutoff)
+		}
+	}
+	querySQL := fmt.Sprintf(
 		`SELECT id, user_id, latitude, longitude, accuracy_meters, speed_mps, confidence, recorded_at, COALESCE(is_backfill, 0), COALESCE(is_imported, 0) FROM (
 			SELECT id, user_id, latitude, longitude, accuracy_meters, speed_mps, confidence, recorded_at, is_backfill, is_imported FROM (
 				SELECT id, user_id, latitude, longitude, accuracy_meters, speed_mps, confidence, recorded_at, COALESCE(is_backfill, 0) AS is_backfill, COALESCE(is_imported, 0) AS is_imported
-				FROM locations WHERE pair_id = ? AND user_id = ? ORDER BY recorded_at DESC LIMIT 250
+				FROM locations WHERE pair_id = ? AND user_id = ?%s ORDER BY recorded_at DESC LIMIT ?
 			)
 			UNION ALL
 			SELECT id, user_id, latitude, longitude, accuracy_meters, speed_mps, confidence, recorded_at, is_backfill, is_imported FROM (
 				SELECT id, user_id, latitude, longitude, accuracy_meters, speed_mps, confidence, recorded_at, COALESCE(is_backfill, 0) AS is_backfill, COALESCE(is_imported, 0) AS is_imported
-				FROM locations WHERE pair_id = ? AND user_id != ? ORDER BY recorded_at DESC LIMIT 250
+				FROM locations WHERE pair_id = ? AND user_id != ?%s ORDER BY recorded_at DESC LIMIT ?
 			)
 		) ORDER BY recorded_at DESC`,
-		pairID, uid, pairID, uid,
+		beforeClause, beforeClause,
 	)
+	queryArgs := make([]any, 0, 8)
+	queryArgs = append(queryArgs, pairID, uid)
+	queryArgs = append(queryArgs, beforeArgs...)
+	queryArgs = append(queryArgs, limitPerUser+1)
+	queryArgs = append(queryArgs, pairID, uid)
+	queryArgs = append(queryArgs, beforeArgs...)
+	queryArgs = append(queryArgs, limitPerUser+1)
+
+	rows, err := s.DB.Query(querySQL, queryArgs...)
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "query failed"})
 		return
@@ -1074,7 +1111,8 @@ func (s *Server) handleGetHistory(w http.ResponseWriter, r *http.Request, uid st
 		IsImported     bool     `json:"isImported"`
 		parsedTime     time.Time
 	}
-	items := []locItem{}
+	selfItems := []locItem{}
+	partnerItems := []locItem{}
 	for rows.Next() {
 		var it locItem
 		var spd sql.NullFloat64
@@ -1093,13 +1131,42 @@ func (s *Server) handleGetHistory(w http.ResponseWriter, r *http.Request, uid st
 				it.parsedTime = t
 				it.RecordedAt = t.Format(time.RFC3339)
 			}
-			items = append(items, it)
+			if it.UserID == uid {
+				selfItems = append(selfItems, it)
+			} else {
+				partnerItems = append(partnerItems, it)
+			}
 		}
 	}
+	hasMore := false
+	if len(selfItems) > limitPerUser {
+		hasMore = true
+		selfItems = selfItems[:limitPerUser]
+	}
+	if len(partnerItems) > limitPerUser {
+		hasMore = true
+		partnerItems = partnerItems[:limitPerUser]
+	}
+	items := make([]locItem, 0, len(selfItems)+len(partnerItems))
+	items = append(items, selfItems...)
+	items = append(items, partnerItems...)
 	sort.Slice(items, func(i, j int) bool {
 		return items[i].parsedTime.After(items[j].parsedTime)
 	})
-	writeJSON(w, http.StatusOK, map[string]any{"locations": items})
+	nextBefore := ""
+	if hasMore && len(partnerItems) > 0 {
+		sort.Slice(partnerItems, func(i, j int) bool {
+			return partnerItems[i].parsedTime.Before(partnerItems[j].parsedTime)
+		})
+		nextBefore = partnerItems[0].RecordedAt
+	} else if hasMore && len(items) > 0 {
+		nextBefore = items[len(items)-1].RecordedAt
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"locations":  items,
+		"hasMore":    hasMore,
+		"nextBefore": nextBefore,
+	})
 }
 
 func (s *Server) handleListMessages(w http.ResponseWriter, r *http.Request, uid string) {
@@ -1108,9 +1175,37 @@ func (s *Server) handleListMessages(w http.ResponseWriter, r *http.Request, uid 
 		writeJSON(w, http.StatusForbidden, map[string]string{"error": "not paired"})
 		return
 	}
-	rows, err := s.DB.Query(`SELECT id, sender_id, text, created_at FROM (
-		SELECT id, sender_id, text, created_at FROM messages WHERE pair_id = ? ORDER BY created_at DESC LIMIT 200
-	) ORDER BY created_at ASC`, pairID)
+	q := r.URL.Query()
+	limit := 50
+	if rawLimit := strings.TrimSpace(q.Get("limit")); rawLimit != "" {
+		if parsed, err := strconv.Atoi(rawLimit); err == nil && parsed > 0 {
+			if parsed > 200 {
+				parsed = 200
+			}
+			limit = parsed
+		}
+	}
+	var rows *sql.Rows
+	if rawBefore := strings.TrimSpace(q.Get("before")); rawBefore != "" {
+		if t, ok := parseTimestamp(rawBefore); ok {
+			rows, err = s.DB.Query(
+				`SELECT id, sender_id, text, created_at FROM (
+					SELECT id, sender_id, text, created_at FROM messages WHERE pair_id = ? AND created_at < ? ORDER BY created_at DESC LIMIT ?
+				) ORDER BY created_at ASC`,
+				pairID, t.Format(time.RFC3339), limit+1,
+			)
+		} else {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid before cursor"})
+			return
+		}
+	} else {
+		rows, err = s.DB.Query(
+			`SELECT id, sender_id, text, created_at FROM (
+				SELECT id, sender_id, text, created_at FROM messages WHERE pair_id = ? ORDER BY created_at DESC LIMIT ?
+			) ORDER BY created_at ASC`,
+			pairID, limit+1,
+		)
+	}
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "query failed"})
 		return
@@ -1129,7 +1224,20 @@ func (s *Server) handleListMessages(w http.ResponseWriter, r *http.Request, uid 
 			items = append(items, m)
 		}
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"messages": items})
+	hasMore := false
+	if len(items) > limit {
+		hasMore = true
+		items = items[len(items)-limit:]
+	}
+	nextBefore := ""
+	if hasMore && len(items) > 0 {
+		nextBefore = items[0].CreatedAt
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"messages":   items,
+		"hasMore":    hasMore,
+		"nextBefore": nextBefore,
+	})
 }
 
 func (s *Server) handlePostMessage(w http.ResponseWriter, r *http.Request, uid string) {

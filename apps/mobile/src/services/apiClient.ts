@@ -118,16 +118,43 @@ export interface ServerMessage {
   createdAt: string;
 }
 
+export interface PaginatedMessagesResponse {
+  messages: ServerMessage[];
+  hasMore: boolean;
+  nextBefore?: string;
+}
+
+export async function apiListMessagesPage(
+  baseUrl: string,
+  accessToken: string,
+  opts: { limit?: number; before?: string } = {},
+): Promise<PaginatedMessagesResponse> {
+  const params = new URLSearchParams();
+  if (opts.limit) params.set('limit', String(opts.limit));
+  if (opts.before) params.set('before', opts.before);
+  const qs = params.toString();
+  const res = await fetch(`${baseUrl}/v1/messages${qs ? `?${qs}` : ''}`, {
+    headers: { Authorization: `Bearer ${accessToken}` },
+  });
+  if (!res.ok) return { messages: [], hasMore: false };
+  const data = (await res.json()) as {
+    messages?: ServerMessage[];
+    hasMore?: boolean;
+    nextBefore?: string;
+  };
+  return {
+    messages: data.messages ?? [],
+    hasMore: Boolean(data.hasMore),
+    nextBefore: data.nextBefore || undefined,
+  };
+}
+
 export async function apiListMessages(
   baseUrl: string,
   accessToken: string,
 ): Promise<ServerMessage[]> {
-  const res = await fetch(`${baseUrl}/v1/messages`, {
-    headers: { Authorization: `Bearer ${accessToken}` },
-  });
-  if (!res.ok) return [];
-  const data = (await res.json()) as { messages?: ServerMessage[] };
-  return data.messages ?? [];
+  const page = await apiListMessagesPage(baseUrl, accessToken, { limit: 100 });
+  return page.messages;
 }
 
 export async function apiPostMessage(
@@ -158,16 +185,44 @@ export interface ServerLocationItem {
   recordedAt: string;
 }
 
+export interface PaginatedHistoryResponse {
+  locations: ServerLocationItem[];
+  hasMore: boolean;
+  nextBefore?: string;
+}
+
+export async function apiGetHistoryPage(
+  baseUrl: string,
+  accessToken: string,
+  opts: { limit?: number; days?: number; before?: string } = {},
+): Promise<PaginatedHistoryResponse> {
+  const params = new URLSearchParams();
+  if (opts.limit) params.set('limit', String(opts.limit));
+  if (opts.days) params.set('days', String(opts.days));
+  if (opts.before) params.set('before', opts.before);
+  const qs = params.toString();
+  const res = await fetch(`${baseUrl}/v1/history${qs ? `?${qs}` : ''}`, {
+    headers: { Authorization: `Bearer ${accessToken}` },
+  });
+  if (!res.ok) return { locations: [], hasMore: false };
+  const data = (await res.json()) as {
+    locations?: ServerLocationItem[];
+    hasMore?: boolean;
+    nextBefore?: string;
+  };
+  return {
+    locations: data.locations ?? [],
+    hasMore: Boolean(data.hasMore),
+    nextBefore: data.nextBefore || undefined,
+  };
+}
+
 export async function apiGetHistory(
   baseUrl: string,
   accessToken: string,
 ): Promise<ServerLocationItem[]> {
-  const res = await fetch(`${baseUrl}/v1/history`, {
-    headers: { Authorization: `Bearer ${accessToken}` },
-  });
-  if (!res.ok) return [];
-  const data = (await res.json()) as { locations?: ServerLocationItem[] };
-  return data.locations ?? [];
+  const page = await apiGetHistoryPage(baseUrl, accessToken, { limit: 1500 });
+  return page.locations;
 }
 
 export interface ServerPairingStatus {
@@ -361,6 +416,72 @@ export async function apiUpsertSleep(
 }
 
 
+export interface ServerPlaceItem {
+  id: string;
+  name: string;
+  category: 'home' | 'work' | 'university' | 'gym' | 'cafe' | 'park' | 'heart' | 'custom';
+  latitude: number;
+  longitude: number;
+  radiusMeters: number;
+  color: string;
+  notifyArrival: boolean;
+  notifyDeparture: boolean;
+  ownerUserId?: string;
+  createdAt: string;
+}
+
+export async function apiListPlaces(
+  baseUrl: string,
+  accessToken: string,
+): Promise<ServerPlaceItem[] | null> {
+  const res = await fetch(`${baseUrl}/v1/places`, {
+    headers: { Authorization: `Bearer ${accessToken}` },
+  });
+  if (!res.ok) return null;
+  const data = (await res.json()) as { places?: ServerPlaceItem[] };
+  return data.places ?? [];
+}
+
+export async function apiUpsertPlace(
+  baseUrl: string,
+  accessToken: string,
+  place: {
+    id: string;
+    name: string;
+    category: string;
+    latitude: number;
+    longitude: number;
+    radiusMeters: number;
+    color: string;
+    notifyArrival: boolean;
+    notifyDeparture: boolean;
+    createdAt: string;
+  },
+): Promise<ServerPlaceItem | null> {
+  const res = await fetch(`${baseUrl}/v1/places`, {
+    method: 'PUT',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${accessToken}`,
+    },
+    body: JSON.stringify(place),
+  });
+  if (!res.ok) return null;
+  return (await res.json()) as ServerPlaceItem;
+}
+
+export async function apiDeletePlace(
+  baseUrl: string,
+  accessToken: string,
+  id: string,
+): Promise<boolean> {
+  const res = await fetch(`${baseUrl}/v1/places/${encodeURIComponent(id)}`, {
+    method: 'DELETE',
+    headers: { Authorization: `Bearer ${accessToken}` },
+  });
+  return res.ok;
+}
+
 export interface OtaLatestResponse {
   hasUpdate: boolean;
   version?: string;
@@ -497,8 +618,28 @@ export async function apiSendPoke(
   return { ok: false, error: data.error || 'Could not send nudge' };
 }
 
-export type NoteFontStyle = 'love' | 'serif' | 'modern' | 'mono';
+export type NoteFontStyle =
+  | 'love'
+  | 'serif'
+  | 'modern'
+  | 'mono'
+  | 'script'
+  | 'handwritten'
+  | 'playful'
+  | 'editorial';
 export type NoteThemeColor = 'rose' | 'gold' | 'mint' | 'ocean' | 'berry' | 'cream';
+
+export interface NoteTextElement {
+  id: string;
+  text: string;
+  x: number; // normalized 0..1 relative to canvas width
+  y: number; // normalized 0..1 relative to canvas height
+  fontStyle: NoteFontStyle;
+  fontSize: number;
+  color: string;
+  rotation: number;
+  align: 'left' | 'center' | 'right';
+}
 
 export interface StickyNoteData {
   text: string;
@@ -507,6 +648,7 @@ export interface StickyNoteData {
   fontStyle?: NoteFontStyle;
   themeColor?: NoteThemeColor;
   drawingJson?: string;
+  elementsJson?: string;
 }
 
 export async function apiGetStickyNote(
@@ -527,10 +669,14 @@ export async function apiPutStickyNote(
   fontStyle: NoteFontStyle = 'modern',
   themeColor: NoteThemeColor = 'rose',
   drawingJson?: string,
+  elementsJson?: string,
 ): Promise<StickyNoteData | null> {
   const body: Record<string, unknown> = { text, fontStyle, themeColor };
   if (drawingJson !== undefined) {
     body.drawingJson = drawingJson;
+  }
+  if (elementsJson !== undefined) {
+    body.elementsJson = elementsJson;
   }
   const res = await fetch(`${baseUrl}/v1/notes/sticky`, {
     method: 'PUT',

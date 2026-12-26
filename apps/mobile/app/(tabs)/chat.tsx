@@ -1,6 +1,7 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useFocusEffect, useRouter } from 'expo-router';
 import {
+  ActivityIndicator,
   FlatList,
   Keyboard,
   KeyboardAvoidingView,
@@ -93,7 +94,11 @@ export default function ChatTabScreen() {
   const togetherDistanceMeters = useAppStore((s) => s.togetherDistanceMeters);
   const sendPartnerMessage = useAppStore((s) => s.sendPartnerMessage);
   const markChatRead = useAppStore((s) => s.markChatRead);
+  const hasMoreMessages = useAppStore((s) => s.hasMoreMessages);
+  const loadingOlderMessages = useAppStore((s) => s.loadingOlderMessages);
+  const loadOlderMessages = useAppStore((s) => s.loadOlderMessages);
   const language = useAppStore((s) => s.language);
+  const listRef = useRef<FlatList<ChatRowItem>>(null);
   const t = getTranslations(language);
   const isRtl = language === 'fa';
 
@@ -115,6 +120,10 @@ export default function ChatTabScreen() {
   useFocusEffect(
     useCallback(() => {
       markChatRead();
+      // Keep the latest message visible immediately when opening Chat.
+      requestAnimationFrame(() => {
+        listRef.current?.scrollToOffset({ offset: 0, animated: false });
+      });
       return () => {
         setComposerFocused(false);
       };
@@ -231,6 +240,13 @@ export default function ChatTabScreen() {
     return out;
   }, [allEntries, searchQuery, selectedDateKey, filterKind, isRtl]);
 
+  // Inverted FlatList renders index 0 at the bottom, so opening Chat lands instantly on the newest message
+  // and scrolling upward cleanly triggers pagination without jumping the viewport.
+  const invertedRows = useMemo<ChatRowItem[]>(
+    () => [...filteredRows].reverse(),
+    [filteredRows],
+  );
+
   const onSend = () => {
     if (!draft.trim()) return;
     const text = replyTarget
@@ -239,6 +255,9 @@ export default function ChatTabScreen() {
     sendPartnerMessage(text, 'text');
     setDraft('');
     setReplyTarget(null);
+    requestAnimationFrame(() => {
+      listRef.current?.scrollToOffset({ offset: 0, animated: true });
+    });
   };
 
   const toggleReaction = (msgId: string, emoji: string) => {
@@ -572,15 +591,40 @@ export default function ChatTabScreen() {
         </View>
       ) : null}
 
-      {/* Unified Chronological Timeline of Messages & Events */}
+      {/* Unified Chronological Timeline of Messages & Events (inverted: newest anchored at bottom) */}
       <FlatList
-        data={filteredRows}
+        ref={listRef}
+        data={invertedRows}
+        inverted
         keyExtractor={(item) => item.key}
         renderItem={renderItem}
         contentContainerStyle={styles.messagesList}
         initialNumToRender={24}
         maxToRenderPerBatch={18}
         windowSize={10}
+        maintainVisibleContentPosition={{ minIndexForVisible: 0 }}
+        onEndReachedThreshold={0.25}
+        onEndReached={() => {
+          if (hasMoreMessages && !loadingOlderMessages && !hasActiveFilters) {
+            void loadOlderMessages();
+          }
+        }}
+        ListFooterComponent={
+          loadingOlderMessages ? (
+            <View style={{ paddingVertical: 14, alignItems: 'center' }}>
+              <ActivityIndicator size="small" color={theme.colors.primaryAccent} />
+            </View>
+          ) : hasMoreMessages && !hasActiveFilters ? (
+            <Pressable
+              onPress={() => { void loadOlderMessages(); }}
+              style={{ paddingVertical: 12, alignItems: 'center' }}
+            >
+              <Text style={{ color: theme.colors.secondaryAccent, fontSize: 12, fontWeight: '600' }}>
+                {isRtl ? 'بارگذاری پیام‌های قدیمی‌تر' : 'Load older messages'}
+              </Text>
+            </Pressable>
+          ) : undefined
+        }
         showsVerticalScrollIndicator={false}
         ListEmptyComponent={
           <View style={styles.emptyWrap}>

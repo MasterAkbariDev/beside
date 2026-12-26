@@ -104,6 +104,9 @@ export default function HistoryScreen() {
 
   const partner = useAppStore((s) => s.partner);
   const timelineEntries = useAppStore((s) => s.timelineEntries);
+  const hasMoreHistory = useAppStore((s) => s.hasMoreHistory);
+  const loadingOlderHistory = useAppStore((s) => s.loadingOlderHistory);
+  const loadOlderHistory = useAppStore((s) => s.loadOlderHistory);
   const language = useAppStore((s) => s.language);
   const t = getTranslations(language);
   const isFa = language === 'fa';
@@ -128,7 +131,7 @@ export default function HistoryScreen() {
     const yDate = new Date();
     yDate.setDate(yDate.getDate() - 1);
     const yesterdayKey = formatLocalDateKey(yDate);
-    const sorted = Array.from(keys).sort().reverse().slice(0, 6);
+    const sorted = Array.from(keys).sort().reverse();
     return [
       { key: 'all', label: isFa ? 'همه روزها' : 'All days' },
       ...sorted.map((k) => {
@@ -758,6 +761,37 @@ export default function HistoryScreen() {
               showsVerticalScrollIndicator={false}
               contentContainerStyle={styles.listContent}
               renderItem={({ item, index }) => renderHistoryCard(item, index, false)}
+              ListFooterComponent={
+                hasMoreHistory ? (
+                  <SnappyPressable
+                    onPress={() => { void loadOlderHistory(); }}
+                    style={[
+                      styles.loadMoreBtn,
+                      {
+                        backgroundColor: theme.colors.surface,
+                        borderColor: theme.colors.primaryAccent,
+                        opacity: loadingOlderHistory ? 0.65 : 1,
+                      },
+                    ]}
+                  >
+                    <Text
+                      style={{
+                        color: theme.colors.primaryAccent,
+                        fontSize: 13,
+                        fontFamily: fontForLang(language, 'bold'),
+                      }}
+                    >
+                      {loadingOlderHistory
+                        ? isFa
+                          ? 'در حال بارگذاری تاریخچه قدیمی‌تر…'
+                          : 'Loading older history…'
+                        : isFa
+                          ? 'نمایش روزهای قدیمی‌تر'
+                          : 'Load older history'}
+                    </Text>
+                  </SnappyPressable>
+                ) : undefined
+              }
             />
           ) : (
             /* Optional Horizontal Swipe Card Pager */
@@ -798,6 +832,15 @@ export default function HistoryScreen() {
 
 const styles = StyleSheet.create({
   container: { flex: 1 },
+  loadMoreBtn: {
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingVertical: 12,
+    paddingHorizontal: 18,
+    marginTop: 6,
+    borderRadius: 14,
+    borderWidth: 1,
+  },
   header: {
     flexDirection: 'row',
     alignItems: 'center',

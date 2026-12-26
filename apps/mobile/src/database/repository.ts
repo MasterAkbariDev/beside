@@ -171,6 +171,41 @@ export async function listPartnerMessages(
   }));
 }
 
+export async function listPartnerMessagesPage(
+  db: SqliteExecutor,
+  opts: { limit?: number; before?: string } = {},
+): Promise<{ messages: PartnerMessage[]; hasMore: boolean; nextBefore?: string }> {
+  const limit = Math.max(10, Math.min(200, opts.limit ?? 40));
+  const rows = opts.before
+    ? await db.getAllAsync<PartnerMessageRow>(
+        `SELECT * FROM (
+           SELECT * FROM partner_messages WHERE timestamp < ? ORDER BY timestamp DESC LIMIT ?
+         ) ORDER BY timestamp ASC;`,
+        [opts.before, limit + 1],
+      )
+    : await db.getAllAsync<PartnerMessageRow>(
+        `SELECT * FROM (
+           SELECT * FROM partner_messages ORDER BY timestamp DESC LIMIT ?
+         ) ORDER BY timestamp ASC;`,
+        [limit + 1],
+      );
+  const hasMore = rows.length > limit;
+  const trimmed = hasMore ? rows.slice(rows.length - limit) : rows;
+  const messages = trimmed.map((r) => ({
+    id: r.id,
+    sender: r.sender,
+    kind: r.kind ?? (r.sender === 'system' ? 'system' : 'text'),
+    text: r.text,
+    timestamp: r.timestamp,
+    synced: r.synced === 1,
+  }));
+  return {
+    messages,
+    hasMore,
+    nextBefore: hasMore && messages.length > 0 ? messages[0].timestamp : undefined,
+  };
+}
+
 export async function insertPartnerMessage(
   db: SqliteExecutor,
   msg: PartnerMessage,

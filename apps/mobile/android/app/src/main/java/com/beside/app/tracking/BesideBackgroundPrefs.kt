@@ -276,6 +276,9 @@ object BesideBackgroundPrefs {
   private fun locQueueFile(context: Context): File =
     File(context.applicationContext.filesDir, "beside_bg_loc_queue.json")
 
+  private fun sleepQueueFile(context: Context): File =
+    File(context.applicationContext.filesDir, "beside_bg_sleep_queue.json")
+
   private fun nativeAlertsFile(context: Context): File =
     File(context.applicationContext.filesDir, "beside_native_alerts_queue.json")
 
@@ -362,6 +365,86 @@ object BesideBackgroundPrefs {
     }
   }
 
+  /**
+   * Durable cross-process queue for sleep/rest sessions captured while offline
+   * (e.g. when the user disables Wi-Fi/mobile data overnight before sleeping).
+   * Upserts by session id so ongoing updates replace stale queued versions cleanly.
+   */
+  fun enqueuePendingSleep(context: Context, id: String, bodyJson: String) {
+    if (id.isBlank() || bodyJson.isBlank()) return
+    withCrossProcessLock(context) {
+      val f = sleepQueueFile(context)
+      val arr = try {
+        if (f.exists()) JSONArray(f.readText(Charsets.UTF_8)) else JSONArray()
+      } catch (_: Exception) {
+        JSONArray()
+      }
+      val next = JSONArray()
+      for (i in 0 until arr.length()) {
+        val obj = arr.optJSONObject(i) ?: continue
+        if (obj.optString("id") != id) {
+          next.put(obj)
+        }
+      }
+      next.put(
+        JSONObject()
+          .put("id", id)
+          .put("body", bodyJson)
+          .put("updatedAtMs", System.currentTimeMillis())
+      )
+      val trimmed = JSONArray()
+      val start = (next.length() - 50).coerceAtLeast(0)
+      for (i in start until next.length()) {
+        trimmed.put(next.get(i))
+      }
+      writeJsonArrayAtomic(f, trimmed)
+    }
+  }
+
+  fun peekPendingSleep(context: Context, limit: Int = 20): List<Pair<String, String>> {
+    return withCrossProcessLock(context) {
+      val f = sleepQueueFile(context)
+      if (!f.exists()) return@withCrossProcessLock emptyList()
+      val arr = try {
+        JSONArray(f.readText(Charsets.UTF_8))
+      } catch (_: Exception) {
+        return@withCrossProcessLock emptyList()
+      }
+      val out = mutableListOf<Pair<String, String>>()
+      val count = arr.length().coerceAtMost(limit)
+      for (i in 0 until count) {
+        val obj = arr.optJSONObject(i) ?: continue
+        val id = obj.optString("id")
+        val body = obj.optString("body")
+        if (id.isNotBlank() && body.isNotBlank()) {
+          out.add(Pair(id, body))
+        }
+      }
+      out
+    }
+  }
+
+  fun removePendingSleep(context: Context, ids: Set<String>) {
+    if (ids.isEmpty()) return
+    withCrossProcessLock(context) {
+      val f = sleepQueueFile(context)
+      if (!f.exists()) return@withCrossProcessLock
+      val arr = try {
+        JSONArray(f.readText(Charsets.UTF_8))
+      } catch (_: Exception) {
+        return@withCrossProcessLock
+      }
+      val kept = JSONArray()
+      for (i in 0 until arr.length()) {
+        val obj = arr.optJSONObject(i) ?: continue
+        if (!ids.contains(obj.optString("id"))) {
+          kept.put(obj)
+        }
+      }
+      writeJsonArrayAtomic(f, kept)
+    }
+  }
+
   fun appendNativeAlert(context: Context, id: String, category: String, title: String, description: String, timestampIso: String) {
     if (title.isBlank()) return
     withCrossProcessLock(context) {
@@ -371,6 +454,22 @@ object BesideBackgroundPrefs {
       } catch (_: Exception) {
         JSONArray()
       }
+      val nowMs = System.currentTimeMillis()
+      val normTitle = title.trim().lowercase(Locale.US)
+      val normDesc = description.trim().lowercase(Locale.US)
+      // Deduplicate identical alerts written within 5 minutes across ticks/processes.
+      for (i in arr.length() - 1 downTo 0) {
+        val prev = arr.optJSONObject(i) ?: continue
+        val prevCat = prev.optString("category", "")
+        val prevTitle = prev.optString("title", "").trim().lowercase(Locale.US)
+        val prevDesc = prev.optString("description", "").trim().lowercase(Locale.US)
+        val prevMs = prev.optLong("createdAtMs", 0L)
+        if (prevCat == category && prevTitle == normTitle && prevDesc == normDesc &&
+          prevMs > 0L && nowMs - prevMs in 0L..300_000L
+        ) {
+          return@withCrossProcessLock
+        }
+      }
       arr.put(
         JSONObject()
           .put("id", id)
@@ -378,6 +477,7 @@ object BesideBackgroundPrefs {
           .put("title", title)
           .put("description", description)
           .put("timestamp", timestampIso)
+          .put("createdAtMs", nowMs)
       )
       val trimmed = JSONArray()
       val start = (arr.length() - 50).coerceAtLeast(0)
@@ -438,6 +538,9 @@ object BesideBackgroundPrefs {
     } catch (_: Exception) {}
     try {
       locQueueFile(context).delete()
+    } catch (_: Exception) {}
+    try {
+      sleepQueueFile(context).delete()
     } catch (_: Exception) {}
     try {
       nativeAlertsFile(context).delete()
@@ -1050,7 +1153,13 @@ object BesideBackgroundPrefs {
     }
   }
 
-  fun showPartnerEventNotification(context: Context, title: String, body: String) {
+  fun showPartnerEventNotification(
+    context: Context,
+    title: String,
+    body: String,
+    category: String = "status",
+    persistInAlerts: Boolean = true
+  ) {
     try {
       val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
       if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
@@ -1097,15 +1206,22 @@ object BesideBackgroundPrefs {
         .build()
 
       manager.notify((System.currentTimeMillis() % 100000).toInt() + 2000, notification)
-      val nowMs = System.currentTimeMillis()
-      appendNativeAlert(
-        context = context,
-        id = "native-$nowMs-${title.hashCode()}",
-        category = if (title.contains("battery", ignoreCase = true) || title.contains("باتری")) "battery" else "status",
-        title = title,
-        description = body,
-        timestampIso = formatIsoUtc(nowMs)
-      )
+      if (persistInAlerts) {
+        val nowMs = System.currentTimeMillis()
+        val resolvedCategory = when {
+          category.isNotBlank() && category != "status" -> category
+          title.contains("battery", ignoreCase = true) || title.contains("باتری") -> "battery"
+          else -> "status"
+        }
+        appendNativeAlert(
+          context = context,
+          id = "native-$resolvedCategory-$nowMs-${title.hashCode()}",
+          category = resolvedCategory,
+          title = title,
+          description = body,
+          timestampIso = formatIsoUtc(nowMs)
+        )
+      }
     } catch (_: Exception) {
       // Ignore notification errors
     }

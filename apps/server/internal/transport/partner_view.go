@@ -9,7 +9,7 @@ import (
 	"time"
 )
 
-const partnerViewTTL = 25 * time.Second
+const partnerViewTTL = 30 * time.Second
 
 type viewRecord struct {
 	sessions   map[string]time.Time
@@ -155,7 +155,7 @@ func (s *Server) handleGetPartnerView(w http.ResponseWriter, r *http.Request, ui
 	}
 	revision := rec.revision
 	s.partnerViews.mu.Unlock()
-	writeJSON(w, http.StatusOK, map[string]any{"active": remaining > 0, "expiresInMs": remaining, "revision": revision})
+	writeJSON(w, http.StatusOK, map[string]any{"active": remaining > 0, "fastLocation": remaining > 0, "expiresInMs": remaining, "revision": revision})
 }
 
 func (s *Server) publishActiveApp(pair, subject, name string) {

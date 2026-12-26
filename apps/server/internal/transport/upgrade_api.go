@@ -591,7 +591,7 @@ func (s *Server) handlePoke(w http.ResponseWriter, r *http.Request, uid string) 
 
 func normalizeNoteFont(v string) string {
 	switch strings.ToLower(strings.TrimSpace(v)) {
-	case "love", "serif", "mono", "modern":
+	case "love", "serif", "mono", "modern", "script", "handwritten", "playful", "editorial":
 		return strings.ToLower(strings.TrimSpace(v))
 	default:
 		return "modern"
@@ -605,6 +605,104 @@ func normalizeNoteColor(v string) string {
 	default:
 		return "rose"
 	}
+}
+
+func sanitizeNoteElementsJSON(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" || len(trimmed) > 32768 {
+		return ""
+	}
+	type rawElem struct {
+		ID        string  `json:"id"`
+		Text      string  `json:"text"`
+		X         float64 `json:"x"`
+		Y         float64 `json:"y"`
+		FontStyle string  `json:"fontStyle"`
+		FontSize  float64 `json:"fontSize"`
+		Color     string  `json:"color"`
+		Rotation  float64 `json:"rotation"`
+		Align     string  `json:"align"`
+	}
+	var elems []rawElem
+	if err := json.Unmarshal([]byte(trimmed), &elems); err != nil || len(elems) == 0 {
+		return ""
+	}
+	if len(elems) > 16 {
+		elems = elems[:16]
+	}
+	out := make([]rawElem, 0, len(elems))
+	for i, el := range elems {
+		txt := strings.TrimSpace(el.Text)
+		if txt == "" {
+			continue
+		}
+		if len(txt) > 200 {
+			txt = string([]rune(txt)[:min(200, len([]rune(txt)))])
+		}
+		id := strings.TrimSpace(el.ID)
+		if id == "" || len(id) > 64 {
+			id = fmt.Sprintf("txt-%d", i+1)
+		}
+		x := el.X
+		if math.IsNaN(x) || math.IsInf(x, 0) {
+			x = 0.5
+		}
+		if x < 0.04 {
+			x = 0.04
+		} else if x > 0.96 {
+			x = 0.96
+		}
+		y := el.Y
+		if math.IsNaN(y) || math.IsInf(y, 0) {
+			y = 0.5
+		}
+		if y < 0.04 {
+			y = 0.04
+		} else if y > 0.96 {
+			y = 0.96
+		}
+		fs := el.FontSize
+		if math.IsNaN(fs) || math.IsInf(fs, 0) || fs < 12 {
+			fs = 24
+		} else if fs > 64 {
+			fs = 64
+		}
+		rot := el.Rotation
+		if math.IsNaN(rot) || math.IsInf(rot, 0) {
+			rot = 0
+		} else if rot < -180 {
+			rot = -180
+		} else if rot > 180 {
+			rot = 180
+		}
+		col := strings.TrimSpace(el.Color)
+		if len(col) != 7 || !strings.HasPrefix(col, "#") {
+			col = "#FDECF0"
+		}
+		align := strings.ToLower(strings.TrimSpace(el.Align))
+		if align != "left" && align != "right" && align != "center" {
+			align = "center"
+		}
+		out = append(out, rawElem{
+			ID:        id,
+			Text:      txt,
+			X:         x,
+			Y:         y,
+			FontStyle: normalizeNoteFont(el.FontStyle),
+			FontSize:  fs,
+			Color:     col,
+			Rotation:  rot,
+			Align:     align,
+		})
+	}
+	if len(out) == 0 {
+		return ""
+	}
+	b, err := json.Marshal(out)
+	if err != nil {
+		return ""
+	}
+	return string(b)
 }
 
 func sanitizeDrawingJSON(raw string) string {
@@ -673,18 +771,19 @@ func (s *Server) handleGetStickyNote(w http.ResponseWriter, r *http.Request, uid
 		writeJSON(w, http.StatusForbidden, map[string]string{"error": "not paired"})
 		return
 	}
-	var text, updatedBy, updatedAt, fontStyle, themeColor, drawingJSON string
+	var text, updatedBy, updatedAt, fontStyle, themeColor, drawingJSON, elementsJSON string
 	_ = s.DB.QueryRow(
-		`SELECT text, updated_by, updated_at, COALESCE(NULLIF(font_style, ''), 'modern'), COALESCE(NULLIF(theme_color, ''), 'rose'), COALESCE(drawing_json, '') FROM pair_notes WHERE pair_id = ?`,
+		`SELECT text, updated_by, updated_at, COALESCE(NULLIF(font_style, ''), 'modern'), COALESCE(NULLIF(theme_color, ''), 'rose'), COALESCE(drawing_json, ''), COALESCE(elements_json, '') FROM pair_notes WHERE pair_id = ?`,
 		pairID,
-	).Scan(&text, &updatedBy, &updatedAt, &fontStyle, &themeColor, &drawingJSON)
+	).Scan(&text, &updatedBy, &updatedAt, &fontStyle, &themeColor, &drawingJSON, &elementsJSON)
 	writeJSON(w, http.StatusOK, map[string]any{
-		"text":        text,
-		"updatedBy":   updatedBy,
-		"updatedAt":   updatedAt,
-		"fontStyle":   normalizeNoteFont(fontStyle),
-		"themeColor":  normalizeNoteColor(themeColor),
-		"drawingJson": drawingJSON,
+		"text":         text,
+		"updatedBy":    updatedBy,
+		"updatedAt":    updatedAt,
+		"fontStyle":    normalizeNoteFont(fontStyle),
+		"themeColor":   normalizeNoteColor(themeColor),
+		"drawingJson":  drawingJSON,
+		"elementsJson": elementsJSON,
 	})
 }
 
@@ -695,18 +794,19 @@ func (s *Server) handlePutStickyNote(w http.ResponseWriter, r *http.Request, uid
 		return
 	}
 	var req struct {
-		Text        string  `json:"text"`
-		FontStyle   string  `json:"fontStyle"`
-		ThemeColor  string  `json:"themeColor"`
-		DrawingJson *string `json:"drawingJson"`
+		Text         string  `json:"text"`
+		FontStyle    string  `json:"fontStyle"`
+		ThemeColor   string  `json:"themeColor"`
+		DrawingJson  *string `json:"drawingJson"`
+		ElementsJson *string `json:"elementsJson"`
 	}
-	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 96*1024)).Decode(&req); err != nil {
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 128*1024)).Decode(&req); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid payload"})
 		return
 	}
 	text := strings.TrimSpace(req.Text)
 	if len(text) > 280 {
-		text = text[:280]
+		text = string([]rune(text)[:min(280, len([]rune(text)))])
 	}
 	fontStyle := normalizeNoteFont(req.FontStyle)
 	themeColor := normalizeNoteColor(req.ThemeColor)
@@ -716,11 +816,39 @@ func (s *Server) handlePutStickyNote(w http.ResponseWriter, r *http.Request, uid
 		hasDrawing = 1
 		drawingJSON = sanitizeDrawingJSON(*req.DrawingJson)
 	}
+	elementsJSON := ""
+	hasElements := 0
+	if req.ElementsJson != nil {
+		hasElements = 1
+		elementsJSON = sanitizeNoteElementsJSON(*req.ElementsJson)
+		if text == "" && elementsJSON != "" {
+			var parsed []struct {
+				Text      string `json:"text"`
+				FontStyle string `json:"fontStyle"`
+			}
+			if json.Unmarshal([]byte(elementsJSON), &parsed) == nil && len(parsed) > 0 {
+				var parts []string
+				for _, p := range parsed {
+					if strings.TrimSpace(p.Text) != "" {
+						parts = append(parts, strings.TrimSpace(p.Text))
+					}
+				}
+				joined := strings.Join(parts, " • ")
+				if len(joined) > 280 {
+					joined = string([]rune(joined)[:min(280, len([]rune(joined)))])
+				}
+				text = joined
+				if req.FontStyle == "" {
+					fontStyle = normalizeNoteFont(parsed[0].FontStyle)
+				}
+			}
+		}
+	}
 	now := time.Now().UTC().Format(time.RFC3339)
 	if _, err := s.DB.Exec(
-		`INSERT INTO pair_notes (pair_id, text, updated_by, updated_at, font_style, theme_color, drawing_json) VALUES (?, ?, ?, ?, ?, ?, ?)
-		 ON CONFLICT(pair_id) DO UPDATE SET text = excluded.text, updated_by = excluded.updated_by, updated_at = excluded.updated_at, font_style = excluded.font_style, theme_color = excluded.theme_color, drawing_json = CASE WHEN ? = 1 THEN excluded.drawing_json ELSE pair_notes.drawing_json END`,
-		pairID, text, uid, now, fontStyle, themeColor, drawingJSON, hasDrawing,
+		`INSERT INTO pair_notes (pair_id, text, updated_by, updated_at, font_style, theme_color, drawing_json, elements_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+		 ON CONFLICT(pair_id) DO UPDATE SET text = excluded.text, updated_by = excluded.updated_by, updated_at = excluded.updated_at, font_style = excluded.font_style, theme_color = excluded.theme_color, drawing_json = CASE WHEN ? = 1 THEN excluded.drawing_json ELSE pair_notes.drawing_json END, elements_json = CASE WHEN ? = 1 THEN excluded.elements_json ELSE pair_notes.elements_json END`,
+		pairID, text, uid, now, fontStyle, themeColor, drawingJSON, elementsJSON, hasDrawing, hasElements,
 	); err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "failed to save note"})
 		return
@@ -728,22 +856,27 @@ func (s *Server) handlePutStickyNote(w http.ResponseWriter, r *http.Request, uid
 	if req.DrawingJson == nil {
 		_ = s.DB.QueryRow(`SELECT COALESCE(drawing_json, '') FROM pair_notes WHERE pair_id = ?`, pairID).Scan(&drawingJSON)
 	}
+	if req.ElementsJson == nil {
+		_ = s.DB.QueryRow(`SELECT COALESCE(elements_json, '') FROM pair_notes WHERE pair_id = ?`, pairID).Scan(&elementsJSON)
+	}
 	payload, _ := json.Marshal(map[string]any{
-		"text":        text,
-		"updatedBy":   uid,
-		"updatedAt":   now,
-		"fontStyle":   fontStyle,
-		"themeColor":  themeColor,
-		"drawingJson": drawingJSON,
+		"text":         text,
+		"updatedBy":    uid,
+		"updatedAt":    now,
+		"fontStyle":    fontStyle,
+		"themeColor":   themeColor,
+		"drawingJson":  drawingJSON,
+		"elementsJson": elementsJSON,
 	})
 	s.Hub.Publish(pairID, "sticky_note:"+string(payload))
 	writeJSON(w, http.StatusOK, map[string]any{
-		"text":        text,
-		"updatedBy":   uid,
-		"updatedAt":   now,
-		"fontStyle":   fontStyle,
-		"themeColor":  themeColor,
-		"drawingJson": drawingJSON,
+		"text":         text,
+		"updatedBy":    uid,
+		"updatedAt":    now,
+		"fontStyle":    fontStyle,
+		"themeColor":   themeColor,
+		"drawingJson":  drawingJSON,
+		"elementsJson": elementsJSON,
 	})
 }
 

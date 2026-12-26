@@ -79,12 +79,12 @@
       if (event == "arrival" && matched?.optBoolean("notifyArrival", true) == true && name != null) {
         val title = if (isFa) "$partnerName به $name رسید" else "$partnerName arrived at $name"
         val body = if (isFa) "موقعیت همسفر تایید شد." else "Confirmed via location update."
-        BesideBackgroundPrefs.showPartnerEventNotification(context, title, body)
+        BesideBackgroundPrefs.showPartnerEventNotification(context, title, body, category = "geofence", persistInAlerts = true)
       } else if (event == "departure" && previousPlace?.optBoolean("notifyDeparture", true) == true) {
         val oldName = previousPlace.optString("name")
         val title = if (isFa) "$partnerName از $oldName خارج شد" else "$partnerName left $oldName"
         val body = if (isFa) "خروج همسفر ثبت شد." else "Departure detected via location update."
-        BesideBackgroundPrefs.showPartnerEventNotification(context, title, body)
+        BesideBackgroundPrefs.showPartnerEventNotification(context, title, body, category = "geofence", persistInAlerts = true)
       }
       return name
     }

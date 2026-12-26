@@ -2,6 +2,7 @@ import { formatDurationMinutes } from '../../utils/format';
 import { ServerLocationItem } from '../../services/apiClient';
 import { AppLanguage } from '../../i18n/translations';
 import { haversineDistanceMeters } from '../location-intelligence/quality';
+import { sanitizeLocationHistory } from '../location-intelligence/gpsSanitizer';
 import { getDatabase } from '../../database/client';
 import { SqliteExecutor } from '../../database/migrations';
 import {
@@ -247,28 +248,96 @@ function inferTransport(avgSpeedMps: number): TransportMode {
 
 /**
  * Reconstructs partner trips and stays from raw server location history,
- * filtering out impossible GPS teleports and capturing movements between
- * both named Saved Places and unnamed streets/areas.
+ * filtering out impossible GPS teleports, synthetic GNSS spoofing bursts
+ * (e.g. Mehrabad Airport ~10 m/s loops), stationary Wi-Fi jitter ("Home → Home"),
+ * and trimming stationary lead/tail wait points so trip timings match reality.
  */
 export function reconstructPartnerTimeline(
   partnerLocations: ServerLocationItem[],
   savedPlaces: SavedPlace[],
   lang: AppLanguage = 'en',
 ): TimelineEntry[] {
-  const clean = partnerLocations.filter(
-    (p) => p.accuracyMeters <= 250 && p.confidence !== 'unavailable',
-  );
-  if (clean.length === 0) return [];
-
-  const sorted = [...clean].sort(
-    (a, b) => Date.parse(a.recordedAt) - Date.parse(b.recordedAt),
-  );
+  const { points: sorted } = sanitizeLocationHistory(partnerLocations);
+  if (sorted.length === 0) return [];
 
   const entries: TimelineEntry[] = [];
   let segPoints: ServerLocationItem[] = [sorted[0]];
 
-  const flushSegment = (pts: ServerLocationItem[]) => {
-    if (pts.length === 0) return;
+  const trimStationaryEdges = (pts: ServerLocationItem[]): ServerLocationItem[] => {
+    if (pts.length <= 2) return pts;
+    const isMovingPoint = (p: ServerLocationItem, prev: ServerLocationItem | null) => {
+      if (typeof p.speedMps === 'number' && Number.isFinite(p.speedMps) && p.speedMps >= 0.8) {
+        return true;
+      }
+      if (prev) {
+        const d = haversineDistanceMeters(
+          { latitude: prev.latitude, longitude: prev.longitude },
+          { latitude: p.latitude, longitude: p.longitude },
+        );
+        const radius = Math.max(65, Math.min(120, Math.max(p.accuracyMeters, prev.accuracyMeters) * 1.2));
+        if (d > radius) return true;
+      }
+      return false;
+    };
+    let startIdx = 0;
+    while (startIdx < pts.length - 2) {
+      const next = pts[startIdx + 1];
+      const moved = isMovingPoint(next, pts[startIdx]);
+      const distFromFirst = haversineDistanceMeters(
+        { latitude: pts[0].latitude, longitude: pts[0].longitude },
+        { latitude: next.latitude, longitude: next.longitude },
+      );
+      if (!moved && distFromFirst <= Math.max(70, pts[0].accuracyMeters * 1.3)) {
+        startIdx++;
+      } else {
+        break;
+      }
+    }
+    let endIdx = pts.length - 1;
+    while (endIdx > startIdx + 1) {
+      const prev = pts[endIdx - 1];
+      const moved = isMovingPoint(pts[endIdx], prev);
+      const distFromLast = haversineDistanceMeters(
+        { latitude: pts[pts.length - 1].latitude, longitude: pts[pts.length - 1].longitude },
+        { latitude: prev.latitude, longitude: prev.longitude },
+      );
+      if (!moved && distFromLast <= Math.max(70, pts[pts.length - 1].accuracyMeters * 1.3)) {
+        endIdx--;
+      } else {
+        break;
+      }
+    }
+    return pts.slice(startIdx, endIdx + 1);
+  };
+
+  const makeStay = (pts: ServerLocationItem[], centerCoords: Coordinates, matchedPlace: SavedPlace | undefined) => {
+    const first = pts[0];
+    const last = pts[pts.length - 1];
+    const durationMin = Math.max(
+      1,
+      Math.round((Date.parse(last.recordedAt) - Date.parse(first.recordedAt)) / 60000),
+    );
+    const label = matchedPlace?.name ?? labelForPoint(centerCoords, savedPlaces, lang);
+    return {
+      id: `stay-${first.id}`,
+      type: 'stay' as const,
+      title: label,
+      subtitle:
+        lang === 'fa'
+          ? `توقف • ${formatDurationMinutes(durationMin, lang)} (${formatHm(first.recordedAt)})`
+          : `Stayed • ${formatDurationMinutes(durationMin, lang)} (${formatHm(first.recordedAt)})`,
+      startTime: first.recordedAt,
+      endTime: last.recordedAt,
+      durationMinutes: durationMin,
+      placeId: matchedPlace?.id ?? null,
+      coordinates: centerCoords,
+      confidenceSummary: (last.confidence === 'high' ? 'high' : 'medium') as 'high' | 'medium',
+    };
+  };
+
+  const flushSegment = (rawPts: ServerLocationItem[]) => {
+    if (rawPts.length === 0) return;
+    const pts = trimStationaryEdges(rawPts);
     const first = pts[0];
     const last = pts[pts.length - 1];
     const firstCoords: Coordinates = {
@@ -284,11 +353,15 @@ export function reconstructPartnerTimeline(
     let speedSum = 0;
     let speedCount = 0;
     let maxSpanMeters = 0;
+    let hasMissingDataGap = false;
     for (let i = 1; i < pts.length; i++) {
-      totalMeters += haversineDistanceMeters(
+      const stepDist = haversineDistanceMeters(
         { latitude: pts[i - 1].latitude, longitude: pts[i - 1].longitude },
         { latitude: pts[i].latitude, longitude: pts[i].longitude },
       );
+      totalMeters += stepDist;
+      const dtMs = Date.parse(pts[i].recordedAt) - Date.parse(pts[i - 1].recordedAt);
+      if (dtMs > 6 * 60_000) hasMissingDataGap = true;
       const fromStart = haversineDistanceMeters(firstCoords, {
         latitude: pts[i].latitude,
         longitude: pts[i].longitude,
@@ -300,26 +373,56 @@ export function reconstructPartnerTimeline(
       }
     }
     const netDisplacementMeters = haversineDistanceMeters(firstCoords, lastCoords);
+    const avgAccuracy =
+      pts.reduce((acc, p) => acc + (Number.isFinite(p.accuracyMeters) ? p.accuracyMeters : 50), 0) /
+      Math.max(1, pts.length);
+
+    const originPlace = savedPlaces.find(
+      (p) => haversineDistanceMeters(p.coordinates, firstCoords) <= p.radiusMeters + Math.min(35, first.accuracyMeters * 0.4),
+    );
+    const destPlace = savedPlaces.find(
+      (p) => haversineDistanceMeters(p.coordinates, lastCoords) <= p.radiusMeters + Math.min(35, last.accuracyMeters * 0.4),
+    );
+
+    const sameSavedPlace = Boolean(originPlace && destPlace && originPlace.id === destPlace.id);
+    const minRealNet = Math.max(140, avgAccuracy * 2.2);
+    // Use accuracy-aware span so good-GPS Work -> delivery (250m-1km) -> Work round trips
+    // are PRESERVED, while indoor 100m Wi-Fi jitter around Home (<= 400m) is SUPPRESSED.
+    const minRealSpan = sameSavedPlace
+      ? Math.max(250, avgAccuracy * 4)
+      : Math.max(200, avgAccuracy * 2.6);
 
     const durationMin = Math.max(
       1,
       Math.round((Date.parse(last.recordedAt) - Date.parse(first.recordedAt)) / 60000),
     );
-    const originLabel = labelForPoint(firstCoords, savedPlaces, lang);
-    const destLabel = labelForPoint(lastCoords, savedPlaces, lang);
-    const matchedPlace = savedPlaces.find(
-      (p) => haversineDistanceMeters(p.coordinates, firstCoords) <= p.radiusMeters,
-    );
+    const originLabel = originPlace?.name ?? labelForPoint(firstCoords, savedPlaces, lang);
+    const destLabel = destPlace?.name ?? labelForPoint(lastCoords, savedPlaces, lang);
+
+    // Suppress "Home -> Home" GPS jitter loops unless user genuinely travelled beyond minRealSpan.
+    const sameResolvedArea =
+      (sameSavedPlace || netDisplacementMeters <= Math.max(120, avgAccuracy * 1.8)) &&
+      maxSpanMeters < minRealSpan;
 
     const isRealTrip =
       pts.length >= 2 &&
-      totalMeters >= 150 &&
-      (netDisplacementMeters >= 80 || maxSpanMeters >= 150);
+      !sameResolvedArea &&
+      totalMeters >= Math.max(180, avgAccuracy * 2.4) &&
+      (netDisplacementMeters >= minRealNet || maxSpanMeters >= minRealSpan);
 
     if (isRealTrip) {
+      // Split off leading stationary stay if we trimmed points before departure
+      const leadPts = rawPts.slice(0, rawPts.indexOf(first) + 1);
+      if (leadPts.length >= 2) {
+        const leadMin = (Date.parse(leadPts[leadPts.length - 1].recordedAt) - Date.parse(leadPts[0].recordedAt)) / 60000;
+        if (leadMin >= 3) {
+          entries.push(makeStay(leadPts, { latitude: leadPts[0].latitude, longitude: leadPts[0].longitude }, originPlace));
+        }
+      }
+
       const avgSpeed = speedCount > 0 ? speedSum / speedCount : 0;
       const mode = inferTransport(
-        avgSpeed > 0 ? avgSpeed : totalMeters / Math.max(60, durationMin * 60),
+        avgSpeed > 0 ? avgSpeed : hasMissingDataGap ? 0 : totalMeters / Math.max(60, durationMin * 60),
       );
       const distKm = Number((totalMeters / 1000).toFixed(2));
       const distText =
@@ -343,7 +446,7 @@ export function reconstructPartnerTimeline(
         distanceKm: distKm,
         transportMode: mode,
         confidenceSummary: last.confidence === 'high' ? 'high' : 'medium',
-        hasMissingDataGap: false,
+        hasMissingDataGap,
         stops: [],
         routePoints: pts.map((p) => ({
           coordinates: {
@@ -361,22 +464,33 @@ export function reconstructPartnerTimeline(
           speedMps: p.speedMps,
         })),
       });
-    } else if (durationMin >= 3 || entries.length === 0) {
-      entries.push({
-        id: `stay-${first.id}`,
-        type: 'stay',
-        title: originLabel,
-        subtitle:
-          lang === 'fa'
-            ? `توقف • ${formatDurationMinutes(durationMin, lang)} (${formatHm(first.recordedAt)})`
-            : `Stayed • ${formatDurationMinutes(durationMin, lang)} (${formatHm(first.recordedAt)})`,
-        startTime: first.recordedAt,
-        endTime: last.recordedAt,
-        durationMinutes: durationMin,
-        placeId: matchedPlace?.id ?? null,
-        coordinates: firstCoords,
-        confidenceSummary: last.confidence === 'high' ? 'high' : 'medium',
-      });
+
+      const tailStart = rawPts.indexOf(last);
+      const tailPts = tailStart >= 0 ? rawPts.slice(tailStart) : [];
+      if (tailPts.length >= 2) {
+        const tailMin = (Date.parse(tailPts[tailPts.length - 1].recordedAt) - Date.parse(tailPts[0].recordedAt)) / 60000;
+        if (tailMin >= 3) {
+          entries.push(makeStay(tailPts, lastCoords, destPlace));
+        }
+      }
+    } else if (
+      Math.max(
+        1,
+        Math.round((Date.parse(rawPts[rawPts.length - 1].recordedAt) - Date.parse(rawPts[0].recordedAt)) / 60000),
+      ) >= 3 ||
+      entries.length === 0
+    ) {
+      // Use median coordinate for stationary stay so indoor drift doesn't skew the pin.
+      const lats = rawPts.map((p) => p.latitude).sort((a, b) => a - b);
+      const lons = rawPts.map((p) => p.longitude).sort((a, b) => a - b);
+      const medCoords: Coordinates = {
+        latitude: lats[Math.floor(lats.length / 2)],
+        longitude: lons[Math.floor(lons.length / 2)],
+      };
+      const matchedMed = savedPlaces.find(
+        (p) => haversineDistanceMeters(p.coordinates, medCoords) <= p.radiusMeters + 35,
+      );
+      entries.push(makeStay(rawPts, medCoords, matchedMed));
     }
   };
 
@@ -394,7 +508,7 @@ export function reconstructPartnerTimeline(
     );
     const impliedSpeedMps = stepMeters / dtSec;
 
-    if (gapMin > 15 || impliedSpeedMps > 55 || stepMeters > 20000) {
+    if (gapMin > 12 || impliedSpeedMps > 42 || stepMeters > 15000) {
       flushSegment(segPoints);
       segPoints = [curr];
     } else {
@@ -403,7 +517,7 @@ export function reconstructPartnerTimeline(
   }
   flushSegment(segPoints);
 
-  // Merge consecutive stays at the same place/area (within 250m or same title)
+  // Merge consecutive stays at the same place/area (within 250m or same saved place)
   const merged: TimelineEntry[] = [];
   for (const item of entries) {
     const prev = merged[merged.length - 1];

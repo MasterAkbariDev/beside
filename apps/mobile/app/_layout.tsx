@@ -16,6 +16,11 @@ import {
   Vazirmatn_500Medium,
   Vazirmatn_700Bold,
 } from '@expo-google-fonts/vazirmatn';
+import { DancingScript_700Bold } from '@expo-google-fonts/dancing-script';
+import { PlayfairDisplay_600SemiBold_Italic, PlayfairDisplay_600SemiBold } from '@expo-google-fonts/playfair-display';
+import { Caveat_600SemiBold } from '@expo-google-fonts/caveat';
+import { SpaceMono_400Regular } from '@expo-google-fonts/space-mono';
+import { Fredoka_600SemiBold } from '@expo-google-fonts/fredoka';
 import { ThemeProvider, useTheme } from '../src/theme/ThemeProvider';
 import { useAppStore } from '../src/stores/useAppStore';
 import { HandwrittenSplash } from '../src/components/HandwrittenSplash';
@@ -42,6 +47,7 @@ function StartupLoading() {
 function RootNavigator() {
   const { theme } = useTheme();
   const isAuthenticated = useAppStore((s) => s.isAuthenticated);
+  const isPaired = useAppStore((s) => s.isPaired);
   const authChecked = useAppStore((s) => s.authChecked);
   const permissionsOnboarded = useAppStore((s) => s.permissionsOnboarded);
   const trackingEnv = useAppStore((s) => s.trackingEnv);
@@ -163,6 +169,59 @@ function RootNavigator() {
       xhr?.abort();
     };
   }, [serverBaseUrl, handleSseEvent]);
+
+  const setPartnerActivityViewing = useAppStore((s) => s.setPartnerActivityViewing);
+
+  // Keep partner live-location boost active whenever this user has Beside open in the foreground.
+  useEffect(() => {
+    if (!isAuthenticated || !isPaired || !authAccessToken || !serverBaseUrl) return;
+    let session = '';
+    let renewTimer: ReturnType<typeof setInterval> | undefined;
+    let posting = false;
+    const send = (method: 'POST' | 'DELETE', id: string) =>
+      fetch(`${serverBaseUrl}/v1/partner-view`, {
+        method,
+        headers: {
+          Authorization: `Bearer ${authAccessToken}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ sessionId: id }),
+      }).catch(() => null);
+    const renew = async () => {
+      if (!session || posting) return;
+      const id = session;
+      posting = true;
+      await send('POST', id);
+      posting = false;
+      if (session !== id) await send('DELETE', id);
+    };
+    const start = () => {
+      if (session) return;
+      session = `fg-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+      setPartnerActivityViewing(true);
+      void renew();
+      renewTimer = setInterval(() => { void renew(); }, 8000);
+    };
+    const stop = () => {
+      if (renewTimer) clearInterval(renewTimer);
+      renewTimer = undefined;
+      if (session) {
+        const id = session;
+        session = '';
+        void send('DELETE', id);
+        setPartnerActivityViewing(false);
+      }
+    };
+    if (AppState.currentState === 'active') start();
+    const sub = AppState.addEventListener('change', (next) => {
+      if (next === 'active') start();
+      else stop();
+    });
+    return () => {
+      sub.remove();
+      stop();
+    };
+  }, [isAuthenticated, isPaired, authAccessToken, serverBaseUrl, setPartnerActivityViewing]);
 
   useEffect(() => {
     if (!isAuthenticated || !authAccessToken || !serverBaseUrl) return;
@@ -346,6 +405,12 @@ export default function RootLayout() {
     Vazirmatn_400Regular,
     Vazirmatn_500Medium,
     Vazirmatn_700Bold,
+    DancingScript_700Bold,
+    PlayfairDisplay_600SemiBold,
+    PlayfairDisplay_600SemiBold_Italic,
+    Caveat_600SemiBold,
+    SpaceMono_400Regular,
+    Fredoka_600SemiBold,
   });
   const [fontWaitExpired, setFontWaitExpired] = useState(false);
 
