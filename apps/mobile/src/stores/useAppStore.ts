@@ -691,6 +691,8 @@ const EMPTY_PARTNER: PartnerProfile = {
 
 let partnerActivityExpiry: ReturnType<typeof setTimeout> | undefined;
 let timelineEnrichGen = 0;
+let lastHistoryEtag: string | undefined;
+let lastHistoryEtagKey = '';
 
 function locationFromUpdate(loc: {
   id?: string;
@@ -872,6 +874,8 @@ export const useAppStore = create<AppState>((set, get) => ({
     if (switchingAccounts) {
       if (partnerActivityExpiry) clearTimeout(partnerActivityExpiry);
       timelineEnrichGen += 1;
+    lastHistoryEtag = undefined;
+    lastHistoryEtagKey = '';
       partnerPresenceState = null;
       togetherPresenceState = null;
       set({
@@ -934,6 +938,8 @@ export const useAppStore = create<AppState>((set, get) => ({
   signOut: async () => {
     if (partnerActivityExpiry) clearTimeout(partnerActivityExpiry);
     timelineEnrichGen += 1;
+    lastHistoryEtag = undefined;
+    lastHistoryEtagKey = '';
     partnerPresenceState = null;
     togetherPresenceState = null;
     set({
@@ -1046,6 +1052,8 @@ export const useAppStore = create<AppState>((set, get) => ({
       apiUnpair(st.serverBaseUrl, st.authAccessToken).catch(() => { });
     }
     timelineEnrichGen += 1;
+    lastHistoryEtag = undefined;
+    lastHistoryEtagKey = '';
     partnerPresenceState = null;
     togetherPresenceState = null;
     set({
@@ -1809,71 +1817,95 @@ export const useAppStore = create<AppState>((set, get) => ({
       // Ignore transient network errors
     }
 
-    // 3. Fetch partner location history, reconstruct timeline, & evaluate geofences
+    // 3. Fetch partner location history (incremental ?since= + ETag/304), reconstruct timeline, & evaluate geofences
     try {
-      const histPage = await apiGetHistoryPage(baseUrl, token, { limit: 1500 });
-      const locs = histPage.locations;
-      const own = locs.find((l) => l.userId === state.authUserId);
-      if (own) {
-        const sample = locationFromUpdate(own);
-        if (sample && Date.parse(sample.timestamp) > (Date.parse(get().selfLocation.timestamp) || 0)) {
-          set({ selfLocation: sample });
-        }
+      const existingHistory = get().partnerHistoryRaw;
+      const isIncremental = existingHistory.length > 0;
+      const latestRecordedMs = isIncremental
+        ? existingHistory.reduce((mx, item) => Math.max(mx, Date.parse(item.recordedAt) || 0), 0)
+        : 0;
+      // 5-minute overlap catches slightly delayed/out-of-order samples while avoiding re-downloading 1,500 points.
+      const sinceIso =
+        isIncremental && latestRecordedMs > 0
+          ? new Date(latestRecordedMs - 5 * 60_000).toISOString()
+          : undefined;
+      const histKey = `${state.authUserId}:${sinceIso ?? 'full'}`;
+      const histPage = await apiGetHistoryPage(baseUrl, token, {
+        limit: isIncremental ? 250 : 1500,
+        since: sinceIso,
+        etag: lastHistoryEtagKey === histKey ? lastHistoryEtag : undefined,
+      });
+      if (histPage.etag) {
+        lastHistoryEtag = histPage.etag;
+        lastHistoryEtagKey = histKey;
       }
-      const partnerLocs = locs.filter((l) => l.userId !== state.authUserId);
-      if (partnerLocs.length > 0) {
-        // Merge newly fetched page with any older pages already loaded by the user.
-        const byId = new Map<string, ServerLocationItem>();
-        for (const p of get().partnerHistoryRaw) byId.set(p.id, p);
-        for (const p of partnerLocs) byId.set(p.id, p);
-        const mergedLocs = Array.from(byId.values()).sort(
-          (a, b) => (Date.parse(b.recordedAt) || 0) - (Date.parse(a.recordedAt) || 0),
-        );
-        set((s) => ({
-          partnerHistoryRaw: mergedLocs,
-          hasMoreHistory: s.historyNextBefore ? s.hasMoreHistory : histPage.hasMore,
-          historyNextBefore: s.historyNextBefore ?? histPage.nextBefore ?? null,
-        }));
-        const reconstructed = reconstructPartnerTimeline(
-          mergedLocs,
-          get().savedPlaces,
-          state.language,
-        );
-        if (reconstructed.length > 0) {
-          const gen = ++timelineEnrichGen;
-          set({ timelineEntries: reconstructed });
-          enrichTimelineStreetNames(reconstructed, get().savedPlaces, state.language)
-            .then((enriched) => {
-              if (gen === timelineEnrichGen && get().isAuthenticated && get().isPaired) {
-                set({ timelineEntries: enriched });
-              }
-            })
-            .catch(() => { });
-        }
-      }
-      const validPartnerCandidates = partnerLocs
-        .filter((l) => isValidCoordinates({ latitude: l.latitude, longitude: l.longitude }) && Number.isFinite(Date.parse(l.recordedAt)))
-        .sort((a, b) => Date.parse(b.recordedAt) - Date.parse(a.recordedAt));
-      const curPartnerLoc = get().partner.location;
-      const curPartnerRef = hasUsableLocation(curPartnerLoc)
-        ? {
-            latitude: curPartnerLoc.coordinates.latitude,
-            longitude: curPartnerLoc.coordinates.longitude,
-            timestampIso: curPartnerLoc.timestamp,
+      if (histPage.notModified) {
+        // Nothing changed on server since last sync; skip merge & timeline reconstruction.
+      } else {
+        const locs = histPage.locations;
+        const own = locs.find((l) => l.userId === state.authUserId);
+        if (own) {
+          const sample = locationFromUpdate(own);
+          if (sample && Date.parse(sample.timestamp) > (Date.parse(get().selfLocation.timestamp) || 0)) {
+            set({ selfLocation: sample });
           }
-        : null;
-      const partnerLoc =
-        validPartnerCandidates.find(
-          (l) =>
-            !isLiveSampleSuspicious(curPartnerRef, {
-              latitude: l.latitude,
-              longitude: l.longitude,
-              accuracyMeters: l.accuracyMeters,
-              speedMps: l.speedMps,
-              timestampIso: l.recordedAt,
-            }).suspicious,
-        ) ?? validPartnerCandidates[0];
-      if (partnerLoc) {
+        }
+        const partnerLocs = locs.filter((l) => l.userId !== state.authUserId);
+        if (partnerLocs.length > 0) {
+          // Merge newly fetched page with any older pages already loaded by the user.
+          const byId = new Map<string, ServerLocationItem>();
+          for (const p of get().partnerHistoryRaw) byId.set(p.id, p);
+          for (const p of partnerLocs) byId.set(p.id, p);
+          const mergedLocs = Array.from(byId.values()).sort(
+            (a, b) => (Date.parse(b.recordedAt) || 0) - (Date.parse(a.recordedAt) || 0),
+          );
+          set((s) => ({
+            partnerHistoryRaw: mergedLocs,
+            hasMoreHistory:
+              isIncremental || s.historyNextBefore ? s.hasMoreHistory : histPage.hasMore,
+            historyNextBefore:
+              isIncremental ? s.historyNextBefore : (s.historyNextBefore ?? histPage.nextBefore ?? null),
+          }));
+          const reconstructed = reconstructPartnerTimeline(
+            mergedLocs,
+            get().savedPlaces,
+            state.language,
+          );
+          if (reconstructed.length > 0) {
+            const gen = ++timelineEnrichGen;
+            set({ timelineEntries: reconstructed });
+            enrichTimelineStreetNames(reconstructed, get().savedPlaces, state.language)
+              .then((enriched) => {
+                if (gen === timelineEnrichGen && get().isAuthenticated && get().isPaired) {
+                  set({ timelineEntries: enriched });
+                }
+              })
+              .catch(() => { });
+          }
+        }
+        const validPartnerCandidates = partnerLocs
+          .filter((l) => isValidCoordinates({ latitude: l.latitude, longitude: l.longitude }) && Number.isFinite(Date.parse(l.recordedAt)))
+          .sort((a, b) => Date.parse(b.recordedAt) - Date.parse(a.recordedAt));
+        const curPartnerLoc = get().partner.location;
+        const curPartnerRef = hasUsableLocation(curPartnerLoc)
+          ? {
+              latitude: curPartnerLoc.coordinates.latitude,
+              longitude: curPartnerLoc.coordinates.longitude,
+              timestampIso: curPartnerLoc.timestamp,
+            }
+          : null;
+        const partnerLoc =
+          validPartnerCandidates.find(
+            (l) =>
+              !isLiveSampleSuspicious(curPartnerRef, {
+                latitude: l.latitude,
+                longitude: l.longitude,
+                accuracyMeters: l.accuracyMeters,
+                speedMps: l.speedMps,
+                timestampIso: l.recordedAt,
+              }).suspicious,
+          ) ?? validPartnerCandidates[0];
+        if (partnerLoc) {
         updatePartnerPresence(partnerLoc);
         const prevLocTs = Date.parse(get().partner.location.timestamp || '') || 0;
         const nextUpdated = Date.parse(partnerLoc.recordedAt) || 0;
@@ -1942,6 +1974,7 @@ export const useAppStore = create<AppState>((set, get) => ({
 
           pushPersistentPartnerBanner(get());
         }
+      }
       }
     } catch {
       // Ignore transient network errors

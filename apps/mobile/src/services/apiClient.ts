@@ -189,22 +189,31 @@ export interface PaginatedHistoryResponse {
   locations: ServerLocationItem[];
   hasMore: boolean;
   nextBefore?: string;
+  notModified?: boolean;
+  etag?: string;
 }
 
 export async function apiGetHistoryPage(
   baseUrl: string,
   accessToken: string,
-  opts: { limit?: number; days?: number; before?: string } = {},
+  opts: { limit?: number; days?: number; before?: string; since?: string; etag?: string } = {},
 ): Promise<PaginatedHistoryResponse> {
   const params = new URLSearchParams();
   if (opts.limit) params.set('limit', String(opts.limit));
   if (opts.days) params.set('days', String(opts.days));
   if (opts.before) params.set('before', opts.before);
+  if (opts.since) params.set('since', opts.since);
   const qs = params.toString();
+  const headers: Record<string, string> = { Authorization: `Bearer ${accessToken}` };
+  if (opts.etag) headers['If-None-Match'] = opts.etag;
   const res = await fetch(`${baseUrl}/v1/history${qs ? `?${qs}` : ''}`, {
-    headers: { Authorization: `Bearer ${accessToken}` },
+    headers,
   });
+  if (res.status === 304) {
+    return { locations: [], hasMore: false, notModified: true, etag: opts.etag };
+  }
   if (!res.ok) return { locations: [], hasMore: false };
+  const etag = res.headers.get('etag') || res.headers.get('ETag') || undefined;
   const data = (await res.json()) as {
     locations?: ServerLocationItem[];
     hasMore?: boolean;
@@ -214,6 +223,7 @@ export async function apiGetHistoryPage(
     locations: data.locations ?? [],
     hasMore: Boolean(data.hasMore),
     nextBefore: data.nextBefore || undefined,
+    etag,
   };
 }
 

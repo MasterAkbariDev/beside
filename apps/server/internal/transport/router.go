@@ -1054,7 +1054,12 @@ func (s *Server) handleGetHistory(w http.ResponseWriter, r *http.Request, uid st
 	}
 	beforeClause := ""
 	beforeArgs := []any{}
-	if rawBefore := strings.TrimSpace(q.Get("before")); rawBefore != "" {
+	if rawSince := strings.TrimSpace(q.Get("since")); rawSince != "" {
+		if t, ok := parseTimestamp(rawSince); ok {
+			beforeClause = " AND recorded_at > ?"
+			beforeArgs = append(beforeArgs, t.Format(time.RFC3339))
+		}
+	} else if rawBefore := strings.TrimSpace(q.Get("before")); rawBefore != "" {
 		if t, ok := parseTimestamp(rawBefore); ok {
 			beforeClause = " AND recorded_at < ?"
 			beforeArgs = append(beforeArgs, t.Format(time.RFC3339))
@@ -1162,11 +1167,26 @@ func (s *Server) handleGetHistory(w http.ResponseWriter, r *http.Request, uid st
 	} else if hasMore && len(items) > 0 {
 		nextBefore = items[len(items)-1].RecordedAt
 	}
-	writeJSON(w, http.StatusOK, map[string]any{
+	payloadBytes, err := json.Marshal(map[string]any{
 		"locations":  items,
 		"hasMore":    hasMore,
 		"nextBefore": nextBefore,
 	})
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "encode failed"})
+		return
+	}
+	sum := sha256.Sum256(payloadBytes)
+	etag := `"` + hex.EncodeToString(sum[:8]) + `"`
+	w.Header().Set("ETag", etag)
+	w.Header().Set("Cache-Control", "private, no-cache")
+	if inm := strings.TrimSpace(r.Header.Get("If-None-Match")); inm != "" && inm == etag {
+		w.WriteHeader(http.StatusNotModified)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write(payloadBytes)
 }
 
 func (s *Server) handleListMessages(w http.ResponseWriter, r *http.Request, uid string) {
